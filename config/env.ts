@@ -1,0 +1,39 @@
+// Runtime configuration. Every value can come from the environment (.env is
+// loaded by Bun automatically); development gets safe defaults, production
+// refuses to start without real secrets.
+
+const isProd = process.env.NODE_ENV === 'production';
+
+function required(name: string, devDefault: string): string {
+  const v = process.env[name];
+  if (v) return v;
+  if (isProd) throw new Error(`Missing required environment variable ${name}`);
+  return devDefault;
+}
+
+const list = (v: string | undefined) => (v ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+
+export const env = {
+  isProd,
+  isTest: process.env.NODE_ENV === 'test',
+  port: Number(process.env.PORT ?? 4000),
+  mongoUri: required('MONGODB_URI', 'mongodb://127.0.0.1:27017/mangawy'),
+  /** Public URL of the website, used in email links. */
+  appUrl: process.env.APP_URL ?? 'http://localhost:5181',
+  corsOrigins: list(process.env.CORS_ORIGINS ?? 'http://localhost:5181,http://localhost:4173'),
+  /** Trust X-Forwarded-For from this many proxies (for client IPs in sessions). */
+  trustProxy: Number(process.env.TRUST_PROXY ?? 0),
+
+  jwtSecret: required('JWT_SECRET', 'dev-only-jwt-secret-change-me-0123456789abcdef'),
+  accessTokenTtlSeconds: Number(process.env.ACCESS_TOKEN_TTL_SECONDS ?? 15 * 60),
+  refreshTokenTtlDays: Number(process.env.REFRESH_TOKEN_TTL_DAYS ?? 30),
+  /** 32-byte key, base64, for encrypting 2FA secrets at rest. */
+  encryptionKey: required('ENCRYPTION_KEY', 'ZGV2LW9ubHktZW5jcnlwdGlvbi1rZXktMzItYnl0ZXM='),
+
+  /** Login lockout: this many failures in a row locks the account for lockMinutes. */
+  maxFailedLogins: Number(process.env.MAX_FAILED_LOGINS ?? 5),
+  lockMinutes: Number(process.env.LOCK_MINUTES ?? 15),
+
+  googleClientIds: list(process.env.GOOGLE_CLIENT_IDS),
+  appleClientIds: list(process.env.APPLE_CLIENT_IDS),
+} as const;

@@ -1,0 +1,31 @@
+import type { SystemRole } from '../../../common/constants';
+
+// The permission catalogue and what each built-in role gets. Seeded at
+// start-up (idempotent); admins can add roles and change grants later.
+
+export const PERMISSIONS = {
+  'users:read': 'See any account, including private details and status',
+  'users:update_status': 'Suspend, ban or reactivate accounts',
+  'sessions:revoke_any': 'Sign any account out of its devices',
+  'roles:read': 'See roles and permissions',
+  'roles:manage': 'Create, edit and delete roles and their permissions',
+  'roles:assign': 'Give roles to accounts and take them away',
+  'shops:create': 'Open a shop (merchant console)',
+  'shops:review': 'Approve or reject shops',
+  'content:moderate': 'Hide community posts and comments',
+} as const;
+
+export type PermissionName = keyof typeof PERMISSIONS;
+
+export const ROLE_GRANTS: Record<SystemRole, { description: string; permissions: PermissionName[] }> = {
+  USER: { description: 'Every account: read, watch, compete and shop', permissions: [] },
+  MERCHANT: { description: 'Shop owner: runs a shop after Mangawy verifies it', permissions: ['shops:create'] },
+  MODERATOR: {
+    description: 'Keeps the community safe and reviews shops',
+    permissions: ['users:read', 'users:update_status', 'sessions:revoke_any', 'shops:review', 'content:moderate'],
+  },
+  ADMIN: { description: 'Full access', permissions: Object.keys(PERMISSIONS) as PermissionName[] },
+};
+
+/** Roles whose members only an ADMIN may suspend, ban or edit. */
+export const PROTECTED_ROLES = ['ADMIN', 'MODERATOR'];
