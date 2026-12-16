@@ -11,6 +11,8 @@ export interface AuthContext {
   sessionId: string;
   status: AccountStatus;
   emailVerified: boolean;
+  /** ADMIN when signed in through the admin dashboard login. */
+  sessionKind: 'APP' | 'ADMIN';
   /** Loaded on first use by `authorize`. */
   access?: { roles: string[]; permissions: string[] };
 }
@@ -39,7 +41,13 @@ export async function authenticate(req: Request, _res: Response, next: NextFunct
   if (!user || !USABLE_STATUSES.includes(user.account_status as AccountStatus)) {
     throw new AppError('ACCOUNT_DISABLED', 'This account cannot be used.');
   }
-  req.auth = { userId: payload.sub, sessionId: payload.sid, status: user.account_status as AccountStatus, emailVerified: !!user.email_verified };
+  req.auth = {
+    userId: payload.sub,
+    sessionId: payload.sid,
+    status: user.account_status as AccountStatus,
+    emailVerified: !!user.email_verified,
+    sessionKind: session.kind ?? 'APP',
+  };
   next();
 }
 

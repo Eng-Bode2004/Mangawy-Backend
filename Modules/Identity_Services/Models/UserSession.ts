@@ -13,6 +13,8 @@ export interface IUserSession {
   ip_address: string | null;
   user_agent: string | null;
   status: 'ACTIVE' | 'REVOKED' | 'EXPIRED';
+  /** APP = Mangawy app / website; ADMIN = admin dashboard (signed in with an emailed code). */
+  kind: 'APP' | 'ADMIN';
   last_used_at: Date | null;
   expires_at: Date;
   revoked_at: Date | null;
@@ -32,6 +34,7 @@ const userSessionSchema = new Schema<IUserSession>(
     ip_address: { type: String, maxlength: 45, default: null },
     user_agent: { type: String, maxlength: 1000, default: null },
     status: { type: String, enum: SESSION_STATUSES, required: true, default: 'ACTIVE' },
+    kind: { type: String, enum: ['APP', 'ADMIN'], required: true, default: 'APP' },
     last_used_at: { type: Date, default: () => new Date() },
     expires_at: { type: Date, required: true },
     revoked_at: { type: Date, default: null },

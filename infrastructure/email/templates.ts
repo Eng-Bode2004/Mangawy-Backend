@@ -1,7 +1,7 @@
 // Branded emails in Arabic (Egyptian, right-to-left) and English. Other app
 // languages fall back to English until they're translated.
 
-export type EmailTemplate = 'VERIFY_EMAIL' | 'PASSWORD_RESET' | 'PASSWORD_CHANGED' | 'TEST';
+export type EmailTemplate = 'VERIFY_EMAIL' | 'PASSWORD_RESET' | 'PASSWORD_CHANGED' | 'ADMIN_LOGIN' | 'TEST';
 
 interface Copy {
   subject: string;
@@ -36,6 +36,13 @@ const COPY: Record<'ar' | 'en', Record<EmailTemplate, (minutes: number) => Copy>
       intro: 'Your Mangawy password was just changed and other devices were signed out.',
       outro: 'If this wasn’t you, reset your password right away and contact support.',
     }),
+    ADMIN_LOGIN: (m) => ({
+      subject: 'Mangawy admin sign-in code',
+      title: 'Admin dashboard sign-in',
+      intro: 'Someone entered the right password for the Mangawy admin dashboard. Enter this code to finish signing in:',
+      codeLabel: `The code expires in ${m} minutes.`,
+      outro: 'If this wasn’t you, don’t share the code and change the admin password right away.',
+    }),
     TEST: () => ({
       subject: 'Mangawy email works',
       title: 'It works!',
@@ -65,6 +72,13 @@ const COPY: Record<'ar' | 'en', Record<EmailTemplate, (minutes: number) => Copy>
       title: 'الباسورد اتغيّر',
       intro: 'باسورد مانجاوي بتاعك اتغيّر دلوقتي، وخرجنا من الأجهزة التانية.',
       outro: 'لو مش إنت اللي غيّرته، غيّر الباسورد فوراً وكلّم الدعم.',
+    }),
+    ADMIN_LOGIN: (m) => ({
+      subject: 'كود دخول لوحة تحكم مانجاوي',
+      title: 'دخول لوحة التحكم',
+      intro: 'حد كتب الباسورد الصح للوحة تحكم مانجاوي. اكتب الكود ده عشان تكمّل الدخول:',
+      codeLabel: `الكود بينتهي بعد ${m} دقيقة.`,
+      outro: 'لو مش إنت، ما تديش الكود لحد وغيّر باسورد الأدمن فوراً.',
     }),
     TEST: () => ({
       subject: 'إيميل مانجاوي شغال',

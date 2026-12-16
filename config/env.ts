@@ -20,7 +20,7 @@ export const env = {
   mongoUri: required('MONGODB_URI', 'mongodb://127.0.0.1:27017/mangawy'),
   /** Public URL of the website, used in email links. */
   appUrl: process.env.APP_URL ?? 'http://localhost:5181',
-  corsOrigins: list(process.env.CORS_ORIGINS ?? 'http://localhost:5181,http://localhost:4173'),
+  corsOrigins: list(process.env.CORS_ORIGINS ?? 'http://localhost:5181,http://localhost:4173,http://localhost:5190'),
   /** Trust X-Forwarded-For from this many proxies (for client IPs in sessions). */
   trustProxy: Number(process.env.TRUST_PROXY ?? 0),
 
@@ -51,6 +51,12 @@ export const env = {
   otpTtlMinutes: Number(process.env.OTP_TTL_MINUTES ?? 10),
   otpMaxAttempts: Number(process.env.OTP_MAX_ATTEMPTS ?? 5),
   otpResendSeconds: Number(process.env.OTP_RESEND_SECONDS ?? 60),
+
+  /**
+   * Admin dashboard owners. The first sign-in with one of these emails sets
+   * its password (after the emailed code is confirmed) and makes it ADMIN.
+   */
+  adminEmails: list(process.env.ADMIN_EMAILS ?? 'mangawyplatform@gmail.com').map((e) => e.toLowerCase()),
 
   googleClientIds: list(process.env.GOOGLE_CLIENT_IDS),
   appleClientIds: list(process.env.APPLE_CLIENT_IDS),

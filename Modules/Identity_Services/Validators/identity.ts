@@ -107,6 +107,18 @@ export const listUsersQuery = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(20),
 });
 
+// ── Admin dashboard sign-in ─────────────────────────────────────────────
+
+export const adminLoginBody = z.object({ email, password: z.string().min(1).max(128) });
+export const adminCodeBody = z.object({ challengeToken: z.string().min(20).max(100), code: z.string().trim().min(4).max(20) });
+export const adminResendBody = z.object({ challengeToken: z.string().min(20).max(100) });
+export const auditQuery = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(30),
+  action: z.string().max(80).optional(),
+  actorId: z.uuid().optional(),
+});
+
 export const statusBody = z.object({ status: z.enum(['ACTIVE', 'SUSPENDED', 'BANNED']), reason: z.string().trim().max(500).optional() });
 
 const roleName = z

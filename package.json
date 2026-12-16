@@ -28,6 +28,7 @@
     "start": "bun app.ts",
     "test": "bun test",
     "typecheck": "tsc --noEmit",
-    "mail:test": "bun scripts/send-test-email.ts"
+    "mail:test": "bun scripts/send-test-email.ts",
+    "dev:memory": "bun scripts/dev-memory.ts"
   }
 }

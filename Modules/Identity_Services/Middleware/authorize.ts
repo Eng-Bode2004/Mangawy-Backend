@@ -22,6 +22,14 @@ export const requireRole =
     next();
   };
 
+/** Admin routes: only sessions opened by the admin login (password + emailed code [+ 2FA]). */
+export function requireAdminSession(req: Request, _res: Response, next: NextFunction) {
+  if (auth(req).sessionKind !== 'ADMIN') {
+    throw new AppError('FORBIDDEN', 'Sign in through the admin dashboard to do this.', { details: { reason: 'ADMIN_SESSION_REQUIRED' } });
+  }
+  next();
+}
+
 /** For actions that need a confirmed email address. */
 export function requireVerifiedEmail(req: Request, _res: Response, next: NextFunction) {
   if (!auth(req).emailVerified) throw new AppError('FORBIDDEN', 'Confirm your email address first.', { details: { reason: 'EMAIL_NOT_VERIFIED' } });

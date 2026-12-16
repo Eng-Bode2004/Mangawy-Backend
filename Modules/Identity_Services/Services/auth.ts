@@ -45,7 +45,7 @@ function conflictFrom(e: unknown): never {
 }
 
 /** Creates the user and their profile, security, preferences and role rows. */
-async function createAccount(input: {
+export async function createAccount(input: {
   username: string;
   email: string | null;
   emailVerified: boolean;
@@ -92,7 +92,7 @@ async function createAccount(input: {
 }
 
 /** The account's app language, for emails. */
-async function languageOf(userId: string) {
+export async function languageOf(userId: string) {
   return (await UserPreferences.findOne({ user_id: userId }, { language: 1 }).lean())?.language ?? 'ar';
 }
 
@@ -137,11 +137,11 @@ export async function register(
 
 // ── Signing in ──────────────────────────────────────────────────────────
 
-async function securityRow(userId: string) {
+export async function securityRow(userId: string) {
   return (await UserSecurity.findOne({ user_id: userId })) ?? (await UserSecurity.create({ user_id: userId }));
 }
 
-function assertUsable(user: { account_status: string } | null): asserts user {
+export function assertUsable(user: { account_status: string } | null): asserts user {
   if (!user) throw new AppError('INVALID_CREDENTIALS', 'Email or password is wrong.');
   if (!USABLE_STATUSES.includes(user.account_status as AccountStatus)) {
     throw new AppError('ACCOUNT_DISABLED', user.account_status === 'DELETED' ? 'This account was deleted.' : 'This account is suspended. Contact support.', {
@@ -159,7 +159,7 @@ async function finishSignIn(userId: string, device: DeviceInfo, extra: { isNewUs
   return { tokens: await startSession(userId, device), userId, ...extra };
 }
 
-async function recordFailure(security: Awaited<ReturnType<typeof securityRow>>) {
+export async function recordFailure(security: Awaited<ReturnType<typeof securityRow>>) {
   security.failed_login_attempts += 1;
   if (security.failed_login_attempts >= env.maxFailedLogins) {
     security.locked_until = new Date(Date.now() + env.lockMinutes * 60_000);
@@ -169,7 +169,7 @@ async function recordFailure(security: Awaited<ReturnType<typeof securityRow>>) 
   await security.save();
 }
 
-function assertNotLocked(security: { locked_until?: Date | null }) {
+export function assertNotLocked(security: { locked_until?: Date | null }) {
   if (security.locked_until && security.locked_until.getTime() > Date.now()) {
     const retryAfterSeconds = Math.ceil((security.locked_until.getTime() - Date.now()) / 1000);
     throw new AppError('ACCOUNT_LOCKED', 'Too many failed attempts. Try again later.', { details: { retryAfterSeconds } });
@@ -219,7 +219,7 @@ export async function completeTwoFactor(challengeToken: string, code: string, de
 }
 
 /** Picks a free username from an email or name ("sara.k" → "sara.k", "sara.k4821"…). */
-async function freeUsername(seed: string) {
+export async function freeUsername(seed: string) {
   let base = seed.toLowerCase().replace(/[^a-z0-9_.]/g, '').replace(/^\.+|\.+$/g, '').slice(0, 24);
   if (base.length < 3) base = `otaku${base}`;
   if (!(await User.exists({ username: base }))) return base;

@@ -46,6 +46,19 @@ async function register(username: string, extra: Json = {}) {
   return r.body;
 }
 
+/** Admin dashboard sign-in: password, then emailed code, then (if on) authenticator code. */
+async function adminLogin(email: string, password: string, totp?: () => Promise<string>) {
+  const step1 = await api('POST', '/admin/auth/login', { email, password });
+  expect(step1.body.step).toBe('EMAIL_CODE');
+  const code = mailer.last('ADMIN_LOGIN')!.code!;
+  const step2 = await api('POST', '/admin/auth/verify-code', { challengeToken: step1.body.challengeToken, code });
+  if (step2.body.step === 'TOTP') {
+    const step3 = await api('POST', '/admin/auth/verify-2fa', { challengeToken: step2.body.challengeToken, code: await totp!() });
+    return step3.body;
+  }
+  return step2.body;
+}
+
 async function totpCode(userId: string) {
   const s = await UserSecurity.findOne({ user_id: userId }).select('+two_factor_secret_encrypted').lean();
   return new TOTP({ secret: Secret.fromBase32(decrypt(s!.two_factor_secret_encrypted!)) }).generate();
@@ -344,19 +357,23 @@ describe('roles, permissions and admin', () => {
   let adminToken = '';
   let modToken = '';
 
-  test('only accounts with the permission reach admin routes', async () => {
+  test('only admin-dashboard sessions with the permission reach admin routes', async () => {
     const plain = await register('plain_user');
-    const denied = await api('GET', '/admin/users', undefined, plain.accessToken);
-    expect(denied.status).toBe(403);
-    expect(denied.body.error.details.missing).toEqual(['users:read']);
+    expect((await api('GET', '/admin/users', undefined, plain.accessToken)).status).toBe(403);
     expect((await api('GET', '/admin/users')).status).toBe(401);
+    expect((await api('POST', '/admin/auth/login', { email: 'plain_user@example.com', password: 'correct-horse-1' })).status).toBe(403);
 
     const boss = await register('boss_admin');
     await initIdentity({ bootstrapAdminEmail: 'boss_admin@example.com' });
-    const login = await api('POST', '/auth/login', { email: 'boss_admin@example.com', password: 'correct-horse-1' });
-    adminToken = login.body.accessToken;
-    expect(login.body.me.roles).toContain('ADMIN');
-    expect(boss.me.user.id).toBe(login.body.me.user.id);
+    // An app session is not enough, even for an admin.
+    const appLogin = await api('POST', '/auth/login', { email: 'boss_admin@example.com', password: 'correct-horse-1' });
+    expect(appLogin.body.me.roles).toContain('ADMIN');
+    const appOnly = await api('GET', '/admin/users', undefined, appLogin.body.accessToken);
+    expect(appOnly.body.error.details.reason).toBe('ADMIN_SESSION_REQUIRED');
+
+    const login = await adminLogin('boss_admin@example.com', 'correct-horse-1');
+    adminToken = login.accessToken;
+    expect(boss.me.user.id).toBe(login.me.user.id);
 
     const users = await api('GET', '/admin/users?search=plain&limit=5', undefined, adminToken);
     expect(users.body.total).toBe(1);
@@ -380,7 +397,7 @@ describe('roles, permissions and admin', () => {
     const mod = await register('the_mod');
     const grant = await api('POST', `/admin/users/${mod.me.user.id}/roles`, { role: 'moderator' }, adminToken);
     expect(grant.body.roles).toEqual(['MODERATOR', 'USER']);
-    modToken = (await api('POST', '/auth/login', { email: 'the_mod@example.com', password: 'correct-horse-1' })).body.accessToken;
+    modToken = (await adminLogin('the_mod@example.com', 'correct-horse-1')).accessToken;
     const admin = await User.findOne({ username: 'boss_admin' }).lean();
     expect((await api('PATCH', `/admin/users/${admin!._id}/status`, { status: 'BANNED' }, modToken)).status).toBe(403);
     expect((await api('PATCH', `/admin/users/${mod.me.user.id}/status`, { status: 'BANNED' }, modToken)).status).toBe(403);
@@ -411,6 +428,69 @@ describe('roles, permissions and admin', () => {
     const boss = await User.findOne({ username: 'boss_admin' }).lean();
     const removeLast = await api('DELETE', `/admin/users/${boss!._id}/roles/ADMIN`, undefined, adminToken);
     expect(removeLast.status).toBe(409);
+  });
+});
+
+describe('admin dashboard sign-in', () => {
+  const OWNER = 'mangawyplatform@gmail.com';
+
+  test('first sign-in with the owner email sets the password only after the emailed code', async () => {
+    expect((await api('POST', '/admin/auth/login', { email: OWNER, password: 'short' })).status).toBe(400);
+    const step1 = await api('POST', '/admin/auth/login', { email: OWNER, password: 'owner-admin-pass-1' });
+    expect(step1.body).toMatchObject({ step: 'EMAIL_CODE', firstTimeSetup: true, emailHint: 'ma***@gmail.com' });
+    const mail = mailer.last('ADMIN_LOGIN')!;
+    expect(mail.to).toBe(OWNER);
+    expect(mail.code).toMatch(/^\d{5}$/);
+    // Nothing exists until the code is confirmed.
+    expect(await User.exists({ email: OWNER })).toBeNull();
+    // Asking again right away is refused.
+    expect((await api('POST', '/admin/auth/login', { email: OWNER, password: 'owner-admin-pass-1' })).status).toBe(429);
+
+    const wrong = mail.code === '00000' ? '11111' : '00000';
+    expect((await api('POST', '/admin/auth/verify-code', { challengeToken: step1.body.challengeToken, code: wrong })).status).toBe(401);
+    const done = await api('POST', '/admin/auth/verify-code', { challengeToken: step1.body.challengeToken, code: mail.code });
+    expect(done.body.step).toBe('DONE');
+    expect(done.body.me.roles).toContain('ADMIN');
+    expect(done.body.me.user).toMatchObject({ email: OWNER, emailVerified: true, accountStatus: 'ACTIVE' });
+    // The challenge is single-use.
+    expect((await api('POST', '/admin/auth/verify-code', { challengeToken: step1.body.challengeToken, code: mail.code })).status).toBe(401);
+
+    const stats = await api('GET', '/admin/stats/overview', undefined, done.body.accessToken);
+    expect(stats.body.users.total).toBeGreaterThan(5);
+    expect(stats.body.signups).toHaveLength(30);
+    expect(stats.body.users.dau).toBeGreaterThan(0);
+    const health = await api('GET', '/admin/system/health', undefined, done.body.accessToken);
+    expect(health.body.database.ok).toBe(true);
+    expect(health.body.database.collections.users).toBeGreaterThan(0);
+
+    // Second sign-in: the chosen password works, no setup this time.
+    const again = await api('POST', '/admin/auth/login', { email: OWNER, password: 'owner-admin-pass-1' });
+    expect(again.body.firstTimeSetup).toBe(false);
+  });
+
+  test('with 2FA on, the dashboard asks for the authenticator code after the emailed code', async () => {
+    const r = await register('admin_2fa');
+    await initIdentity({ bootstrapAdminEmail: 'admin_2fa@example.com' });
+    const first = await adminLogin('admin_2fa@example.com', 'correct-horse-1');
+    await api('POST', '/me/security/2fa/totp/setup', {}, first.accessToken);
+    await api('POST', '/me/security/2fa/totp/enable', { code: await totpCode(r.me.user.id) }, first.accessToken);
+
+    const step1 = await api('POST', '/admin/auth/login', { email: 'admin_2fa@example.com', password: 'correct-horse-1' });
+    const step2 = await api('POST', '/admin/auth/verify-code', { challengeToken: step1.body.challengeToken, code: mailer.last('ADMIN_LOGIN')!.code });
+    expect(step2.body.step).toBe('TOTP');
+    expect(step2.body.accessToken).toBeUndefined();
+    expect((await api('POST', '/admin/auth/verify-2fa', { challengeToken: step2.body.challengeToken, code: '123456' })).status).toBe(401);
+    const done = await api('POST', '/admin/auth/verify-2fa', { challengeToken: step2.body.challengeToken, code: await totpCode(r.me.user.id) });
+    expect(done.body.step).toBe('DONE');
+
+    const log = await api('GET', '/admin/audit?limit=100', undefined, done.body.accessToken);
+    const actions = log.body.items.map((i: Json) => i.action);
+    expect(actions).toContain('admin.login');
+    expect(actions).toContain('security.2fa_enabled');
+    expect(actions).toContain('user.status');
+    expect(actions).toContain('admin.login_failed');
+    const sessions = await api('GET', `/admin/users/${r.me.user.id}/sessions`, undefined, done.body.accessToken);
+    expect(sessions.body.items.some((x: Json) => x.kind === 'ADMIN')).toBe(true);
   });
 });
 

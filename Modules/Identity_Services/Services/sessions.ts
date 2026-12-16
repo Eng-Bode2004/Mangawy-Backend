@@ -18,7 +18,9 @@ export interface TokenPair {
   sessionId: string;
 }
 
-const refreshExpiry = () => new Date(Date.now() + env.refreshTokenTtlDays * 24 * 3600 * 1000);
+/** Admin dashboard sessions last 12 hours; app sessions REFRESH_TOKEN_TTL_DAYS. */
+const refreshExpiry = (kind: 'APP' | 'ADMIN' = 'APP') =>
+  new Date(Date.now() + (kind === 'ADMIN' ? 12 * 3600 * 1000 : env.refreshTokenTtlDays * 24 * 3600 * 1000));
 
 async function tokensFor(userId: string, sessionId: string, secret: string): Promise<TokenPair> {
   return {
@@ -29,9 +31,9 @@ async function tokensFor(userId: string, sessionId: string, secret: string): Pro
   };
 }
 
-export async function startSession(userId: string, device: DeviceInfo): Promise<TokenPair> {
+export async function startSession(userId: string, device: DeviceInfo, kind: 'APP' | 'ADMIN' = 'APP'): Promise<TokenPair> {
   const secret = randomToken(32);
-  const session = await UserSession.create({ user_id: userId, refresh_token_hash: sha256(secret), expires_at: refreshExpiry(), ...device });
+  const session = await UserSession.create({ user_id: userId, refresh_token_hash: sha256(secret), expires_at: refreshExpiry(kind), kind, ...device });
   await User.updateOne({ _id: userId }, { $set: { last_login_at: new Date() } });
   return tokensFor(userId, session._id, secret);
 }
@@ -64,7 +66,8 @@ export async function refreshSession(refreshToken: string, device?: Partial<Devi
   const next = randomToken(32);
   session.refresh_token_hash = sha256(next);
   session.last_used_at = new Date();
-  session.expires_at = refreshExpiry();
+  // Admin sessions keep their fixed end time; app sessions slide.
+  if (session.kind !== 'ADMIN') session.expires_at = refreshExpiry();
   if (device?.ip_address) session.ip_address = device.ip_address;
   await session.save();
   return tokensFor(session.user_id, session._id, next);
@@ -90,7 +93,7 @@ export async function listSessions(userId: string) {
 
 /** Used by the auth middleware on every request. */
 export async function activeSession(sessionId: string, userId: string) {
-  const s = await UserSession.findOne({ _id: sessionId, user_id: userId, status: 'ACTIVE', expires_at: { $gt: new Date() } }, { last_used_at: 1 }).lean();
+  const s = await UserSession.findOne({ _id: sessionId, user_id: userId, status: 'ACTIVE', expires_at: { $gt: new Date() } }, { last_used_at: 1, kind: 1 }).lean();
   if (!s) return null;
   // Record activity at most every 5 minutes.
   if (!s.last_used_at || Date.now() - s.last_used_at.getTime() > 5 * 60_000) {

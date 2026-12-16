@@ -1,9 +1,10 @@
 import { Router } from 'express';
 import { createAuthController } from '../Controllers/authController';
+import { createAdminAuthController } from '../Controllers/adminAuthController';
 import { adminController } from '../Controllers/adminController';
 import { createMeController, publicController } from '../Controllers/meController';
 import { authenticate } from '../Middleware/authenticate';
-import { authorize } from '../Middleware/authorize';
+import { authorize, requireAdminSession } from '../Middleware/authorize';
 import { byIpAndEmail, rateLimit } from '../Middleware/rateLimit';
 import { validate } from '../Middleware/validate';
 import type { IdentityDeps } from '../Services/auth';
@@ -63,11 +64,29 @@ function meRoutes(deps: IdentityDeps) {
   return r;
 }
 
-/** /admin: accounts and roles, behind permissions. */
+/** /admin/auth: dashboard sign-in (password → emailed code → authenticator code). */
+function adminAuthRoutes(deps: IdentityDeps) {
+  const c = createAdminAuthController(deps);
+  const r = Router();
+  const limit = rateLimit({ name: 'admin-signin', windowMs: 15 * MIN, max: 15, keyBy: byIpAndEmail });
+  const codeLimit = rateLimit({ name: 'admin-code', windowMs: 15 * MIN, max: 20 });
+  r.post('/login', limit, validate({ body: v.adminLoginBody }), c.login);
+  r.post('/verify-code', codeLimit, validate({ body: v.adminCodeBody }), c.verifyCode);
+  r.post('/verify-2fa', codeLimit, validate({ body: v.adminCodeBody }), c.verifyTwoFactor);
+  r.post('/resend', codeLimit, validate({ body: v.adminResendBody }), c.resend);
+  return r;
+}
+
+/** /admin: the dashboard API. Needs an admin-dashboard session and the admin:access permission. */
 function adminRoutes() {
   const c = adminController;
   const r = Router();
-  r.use(authenticate);
+  r.use(authenticate, requireAdminSession, authorize('admin:access'));
+
+  r.get('/stats/overview', c.stats);
+  r.get('/system/health', c.health);
+  r.get('/audit', authorize('users:read'), validate({ query: v.auditQuery }), c.audit);
+  r.get('/users/:id/sessions', authorize('users:read'), validate({ params: v.idParams }), c.userSessions);
 
   r.get('/users', authorize('users:read'), validate({ query: v.listUsersQuery }), c.listUsers);
   r.get('/users/:id', authorize('users:read'), validate({ params: v.idParams }), c.getUser);
@@ -90,6 +109,7 @@ export function identityRouter(deps: IdentityDeps) {
   r.use('/auth', authRoutes(deps));
   r.use('/me', meRoutes(deps));
   r.get('/users/:username', validate({ params: v.usernameParams }), publicController.profile);
+  r.use('/admin/auth', adminAuthRoutes(deps));
   r.use('/admin', adminRoutes());
   return r;
 }

@@ -4,6 +4,7 @@ import type { SystemRole } from '../../../common/constants';
 // start-up (idempotent); admins can add roles and change grants later.
 
 export const PERMISSIONS = {
+  'admin:access': 'Open the admin dashboard',
   'users:read': 'See any account, including private details and status',
   'users:update_status': 'Suspend, ban or reactivate accounts',
   'sessions:revoke_any': 'Sign any account out of its devices',
@@ -22,7 +23,7 @@ export const ROLE_GRANTS: Record<SystemRole, { description: string; permissions:
   MERCHANT: { description: 'Shop owner: runs a shop after Mangawy verifies it', permissions: ['shops:create'] },
   MODERATOR: {
     description: 'Keeps the community safe and reviews shops',
-    permissions: ['users:read', 'users:update_status', 'sessions:revoke_any', 'shops:review', 'content:moderate'],
+    permissions: ['admin:access', 'users:read', 'users:update_status', 'sessions:revoke_any', 'shops:review', 'content:moderate'],
   },
   ADMIN: { description: 'Full access', permissions: Object.keys(PERMISSIONS) as PermissionName[] },
 };

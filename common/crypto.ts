@@ -13,10 +13,23 @@ export function safeEqual(a: string, b: string): boolean {
   return x.length === y.length && timingSafeEqual(x, y);
 }
 
+let cachedKey: Buffer | undefined;
+
+/**
+ * The AES-256 key: ENCRYPTION_KEY as 32 bytes of base64. A value of any other
+ * length (e.g. a pasted key with an extra character) is stretched with
+ * SHA-256 instead of failing, with a warning; fix the variable when you can.
+ */
 function key(): Buffer {
-  const k = Buffer.from(env.encryptionKey, 'base64');
-  if (k.length !== 32) throw new Error('ENCRYPTION_KEY must be 32 bytes, base64-encoded');
-  return k;
+  if (cachedKey) return cachedKey;
+  const raw = Buffer.from(env.encryptionKey, 'base64');
+  if (raw.length === 32) {
+    cachedKey = raw;
+  } else {
+    console.warn(`[crypto] ENCRYPTION_KEY decodes to ${raw.length} bytes, not 32; deriving a key from it. Generate a new 32-byte key before users turn on 2FA.`);
+    cachedKey = createHash('sha256').update(env.encryptionKey, 'utf8').digest();
+  }
+  return cachedKey;
 }
 
 /** AES-256-GCM: "iv.tag.ciphertext", all base64url. */

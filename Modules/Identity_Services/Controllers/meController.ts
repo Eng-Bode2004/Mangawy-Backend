@@ -7,6 +7,7 @@ import { listSessions, revokeAllSessions, revokeSession } from '../Services/sess
 import * as twoFactor from '../Services/twoFactor';
 import { auth } from '../Middleware/authenticate';
 import { User } from '../Models';
+import { audit } from '../Services/audit';
 import type * as v from '../Validators/identity';
 
 export function createMeController(deps: IdentityDeps) {
@@ -70,12 +71,15 @@ export function createMeController(deps: IdentityDeps) {
 
     async totpEnable(req: Request, res: Response) {
       const { code } = req.body as z.infer<typeof v.codeBody>;
-      res.json({ enabled: true, recoveryCodes: await twoFactor.enableTotp(auth(req).userId, code) });
+      const recoveryCodes = await twoFactor.enableTotp(auth(req).userId, code);
+      if (auth(req).sessionKind === 'ADMIN') await audit(req, { action: 'security.2fa_enabled', targetType: 'user', targetId: auth(req).userId });
+      res.json({ enabled: true, recoveryCodes });
     },
 
     async twoFactorDisable(req: Request, res: Response) {
       const { code } = req.body as z.infer<typeof v.codeBody>;
       await twoFactor.disableTwoFactor(auth(req).userId, code);
+      if (auth(req).sessionKind === 'ADMIN') await audit(req, { action: 'security.2fa_disabled', targetType: 'user', targetId: auth(req).userId });
       res.json({ enabled: false });
     },
 

@@ -3,28 +3,35 @@ import { AppError, notFound } from '../../../common/errors';
 import { Permission, Role, RolePermission, User } from '../Models';
 import { PERMISSIONS, ROLE_GRANTS } from './permissions';
 
-/** Creates the permission catalogue and the built-in roles if missing. Safe to run on every start. */
+/**
+ * Creates the permission catalogue and the built-in roles if missing. Safe to
+ * run on every start. Permissions added in a later release are given to the
+ * built-in roles that should have them; ADMIN always holds every permission.
+ */
 export async function seedRolesAndPermissions() {
+  const added = new Set<string>();
   for (const [name, description] of Object.entries(PERMISSIONS)) {
     const [resource, action] = name.split(':') as [string, string];
-    await Permission.updateOne({ name }, { $setOnInsert: { name, resource, action, description } }, { upsert: true });
+    const res = await Permission.updateOne({ name }, { $setOnInsert: { name, resource, action, description } }, { upsert: true });
+    if (res.upsertedCount) added.add(name);
   }
   const perms = await Permission.find({}, { _id: 1, name: 1 }).lean();
   const idOf = new Map(perms.map((p) => [p.name, p._id]));
+  const grant = async (roleId: string, permName: string) => {
+    const pid = idOf.get(permName);
+    if (pid) await RolePermission.updateOne({ role_id: roleId, permission_id: pid }, { $setOnInsert: { role_id: roleId, permission_id: pid } }, { upsert: true });
+  };
   for (const name of SYSTEM_ROLES) {
-    const grant = ROLE_GRANTS[name];
+    const plan = ROLE_GRANTS[name];
     const role = await Role.findOneAndUpdate(
       { name },
-      { $setOnInsert: { name, description: grant.description, is_system: true, is_active: true } },
+      { $setOnInsert: { name, description: plan.description, is_system: true, is_active: true } },
       { upsert: true, returnDocument: 'after' },
     );
-    // Only fill a fresh role: admins may have changed grants since.
-    if ((await RolePermission.countDocuments({ role_id: role._id })) === 0) {
-      for (const p of grant.permissions) {
-        const pid = idOf.get(p);
-        if (pid) await RolePermission.updateOne({ role_id: role._id, permission_id: pid }, { $setOnInsert: { role_id: role._id, permission_id: pid } }, { upsert: true });
-      }
-    }
+    const fresh = (await RolePermission.countDocuments({ role_id: role._id })) === 0;
+    // A fresh role gets its full grant; an existing one only the newly added
+    // permissions (admins may have changed its grants since).
+    for (const p of plan.permissions) if (fresh || added.has(p) || name === 'ADMIN') await grant(role._id, p);
   }
 }
 
