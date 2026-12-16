@@ -1,0 +1,10 @@
+.git
+node_modules
+.env
+.env.*
+!.env.example
+media
+tests
+.test-uploads-src
+*.log
+*.mdmp
