@@ -124,6 +124,8 @@ export async function animeDetails(id: string, lang: string, apiBase: string) {
     startDate: a.start_date,
     endDate: a.end_date,
     bannerUrl: await publicMediaUrl(a.banner_media_id, apiBase),
+    studios: a.studios ?? [],
+    nextEpisode: a.next_episode_number && a.next_episode_at ? { number: a.next_episode_number, airsAt: a.next_episode_at } : null,
     seasons,
   };
 }

@@ -529,9 +529,10 @@ describe('admin catalogue and AniList metadata', () => {
     const again = await importFromAniList(1, stub);
     expect(again).toMatchObject({ created: false, episodesCreated: 0, animeId: first.animeId });
     const a = await Anime.findById(first.animeId).lean();
-    expect(a).toMatchObject({ format: 'TV', status: 'FINISHED', season_year: 1998, average_score: 8.6, is_published: false, source_material: 'ORIGINAL', original_title: 'カウボーイビバップ' });
+    expect(a).toMatchObject({ format: 'TV', status: 'FINISHED', season_year: 1998, average_score: 8.6, is_published: true, source_material: 'ORIGINAL', original_title: 'カウボーイビバップ' });
     expect(a!.synopsis).toBe('Enter a world in the distant future.\n\n(Source: test)');
-    expect(await AnimeEpisode.countDocuments({ anime_id: first.animeId, is_published: false })).toBe(26);
+    // Catalogue titles are listed with their episode records straight away (CATALOG_AUTO_PUBLISH).
+    expect(await AnimeEpisode.countDocuments({ anime_id: first.animeId, is_published: true })).toBe(26);
     const mappings = await api('GET', `/admin/streaming/mappings?internalId=${first.animeId}`, undefined, adminToken);
     expect(mappings.body.items.map((m: Json) => m.sourceName).sort()).toEqual(['AniList', 'MyAnimeList']);
   });

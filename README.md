@@ -195,9 +195,61 @@ languages, Arabic and English subtitles; episode 3 is premium). Run the website 
 `/app/stream`. Local viewers count as Egypt (`GEO_DEFAULT_COUNTRY` defaults to `EG` in
 demo mode only).
 
+### Catalogue sync and bulk uploads
+
+Mangawy builds the catalogue itself and you supply the video files.
+
+- **Catalogue (AniList).** Background jobs import titles with their descriptions, titles
+  (romaji, English, native, synonyms), poster, banner, genres, studios, dates, score, a
+  season record and one record per expected episode (with episode titles when AniList
+  has them). Titles already linked to AniList or MyAnimeList are updated, not duplicated.
+  - Schedule (`SYNC_SCHEDULE`):
+    - **airing**: every hour, covering new episodes and newly released titles.
+    - **trending**, **current season** and **upcoming**: daily.
+    - **metadata refresh**: every 6 hours.
+    - **full crawl**: weekly. It walks AniList by year, month and format, because AniList
+      stops paging after 5,000 results per query, and resumes from its checkpoint after a
+      restart.
+  - Each run is listed in the dashboard, and failed runs retry with back-off.
+- **Episodes.** An episode exists without a video. It is playable only once a video was
+  uploaded, processed and published (`MISSING_VIDEO → PROCESSING → READY`). Specials, OVAs,
+  ONAs and movies are separate titles on AniList and are imported as such.
+- **Uploads** (dashboard → *Import & Upload*, or `/admin/import/uploads`):
+  - **Sending the files.** Drop files or whole folders. Files go up in resumable
+    chunks, each checked with SHA-256. Dropping the same file again resumes it.
+  - **Matching.**
+    - Each file is matched to a title, season and episode from its name and folders,
+      e.g. `[Group] Title - 05 [1080p].mkv`, `Title S02E05.mkv`,
+      `Title/Season 2/05.mkv`, `Title OVA 2.mkv`.
+    - Uncertain matches wait in *Review* for you to choose the episode.
+    - The same file uploaded twice (same SHA-256) is marked DUPLICATE.
+    - An episode that already has a video is replaced only when you confirm.
+  - **Processing.**
+    - The file is checked (ffprobe: duration, resolution, codecs, audio and subtitle
+      tracks).
+    - A thumbnail is made.
+    - The video is packaged to HLS (360/720/1080p up to the source height, plus MP4).
+    - Subtitle files with the same name (`05.ar.srt`) and text tracks inside an MKV are
+      converted to WebVTT.
+    - The episode is published.
+  - **Playback.** Uploads stream from the **Mangawy Uploads** provider, which stays
+    inactive until an admin confirms once (`POST /admin/import/rights`) that Mangawy holds
+    the streaming rights to what it uploads, and for which countries.
+  - **Cleanup.** Temporary files are deleted after processing, and abandoned uploads
+    expire after `UPLOAD_STALE_HOURS`.
+- Jobs live in MongoDB (`background_jobs`): leases, heartbeats, retries with back-off,
+  per-type concurrency, cancel and retry from the dashboard. Several API instances can
+  share the queue.
+
+Locally: `bun run dev:memory` (add `--sync` for the schedule), then the dashboard with
+the `mangawy-admin-local-api` launch configuration.
+
 ### Deployment checklist
 
-- **ffmpeg** on the server (only for ingest) and a **persistent volume** at `MEDIA_ROOT`.
+- **ffmpeg** on the server (ingest and uploads) and a **persistent volume** at `MEDIA_ROOT`
+  big enough for the packaged video plus the uploads in progress (`MEDIA_ROOT/_uploads`).
+- A proxy in front of the API that allows request bodies of `UPLOAD_CHUNK_BYTES` (8 MB by
+  default) on `/api/v1/admin/import/uploads/*`.
 - `PUBLIC_API_URL` = the public API origin; the website's origin in `CORS_ORIGINS`.
 - A CDN/proxy that sets the viewer's country in `GEO_COUNTRY_HEADER`, and no way to
   reach the API around it (otherwise the header can be forged).

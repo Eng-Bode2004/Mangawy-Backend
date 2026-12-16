@@ -2,6 +2,7 @@
 // Postgres types map to MongoDB like the Identity module: UUID strings as _id,
 // FK fields hold the other row's UUID, unique constraints become unique indexes.
 import { Schema, model } from 'mongoose';
+import { titleKeys } from '../../../common/titles';
 import { ref, tableOptions, uuidId } from '../../Identity_Services/Models/shared';
 
 export const ANIME_FORMATS = ['TV', 'MOVIE', 'OVA', 'ONA', 'SPECIAL', 'MUSIC'] as const;
@@ -30,6 +31,15 @@ export interface IAnime {
   average_score: number | null;
   popularity_score: number;
   is_published: boolean;
+  /** Next episode to air and when (from the metadata source while RELEASING). */
+  next_episode_number: number | null;
+  next_episode_at: Date | null;
+  /** Main animation studios (from the metadata source). */
+  studios: string[];
+  /** Romaji, English, native and synonym titles. */
+  alternative_titles: string[];
+  /** Normalised forms of every title, for matching uploaded file names. */
+  title_keys: string[];
   created_at: Date;
   updated_at: Date;
 }
@@ -57,13 +67,40 @@ const animeSchema = new Schema<IAnime>(
     average_score: { type: Number, min: 0, max: 100, default: null },
     popularity_score: { type: Number, min: 0, default: 0 },
     is_published: { type: Boolean, required: true, default: false },
+    next_episode_number: { type: Number, min: 0, default: null },
+    next_episode_at: { type: Date, default: null },
+    studios: { type: [String], default: [] },
+    alternative_titles: { type: [String], default: [] },
+    title_keys: { type: [String], default: [], index: true },
   },
   tableOptions('anime'),
 );
-animeSchema.index({ title: 'text', original_title: 'text' }, { weights: { title: 3, original_title: 2 }, default_language: 'none' });
+animeSchema.index({ title: 'text', original_title: 'text', alternative_titles: 'text' }, { weights: { title: 3, original_title: 2, alternative_titles: 2 }, default_language: 'none', name: 'anime_titles_text' });
+animeSchema.pre('save', function () {
+  if (this.isModified('title') || this.isModified('original_title') || this.isModified('alternative_titles') || this.isNew) {
+    this.title_keys = titleKeys([this.title, this.original_title, ...(this.alternative_titles ?? [])]);
+  }
+});
 animeSchema.index({ is_published: 1, popularity_score: -1 });
 animeSchema.index({ is_published: 1, season_year: -1, season: 1 });
 export const Anime = model<IAnime>('Anime', animeSchema);
+
+// A title with no letters or digits gets [''] so the backfill does not pick it up again.
+const keysOrPlaceholder = (titles: (string | null | undefined)[]) => {
+  const k = titleKeys(titles);
+  return k.length ? k : [''];
+};
+
+/** Fills title_keys on titles saved before they existed (runs at start-up; cheap when none are missing). */
+export async function backfillTitleKeys() {
+  let n = 0;
+  for (;;) {
+    const batch = await Anime.find({ $or: [{ title_keys: { $exists: false } }, { title_keys: { $size: 0 } }] }, { title: 1, original_title: 1, alternative_titles: 1 }).limit(500).lean();
+    if (!batch.length) return n;
+    await Anime.bulkWrite(batch.map((a) => ({ updateOne: { filter: { _id: a._id }, update: { $set: { title_keys: keysOrPlaceholder([a.title, a.original_title, ...(a.alternative_titles ?? [])]) } } } })));
+    n += batch.length;
+  }
+}
 
 export interface IAnimeSeason {
   _id: string;

@@ -26,8 +26,23 @@ export interface ProbeResult {
   audioLanguages: string[];
 }
 
+/** Starting a process can fail briefly when the machine is short of memory; try a few times. */
+function spawnWithRetry(argv: string[]) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return Bun.spawn(argv, { stdout: 'pipe', stderr: 'pipe' });
+    } catch (e) {
+      if (attempt >= 5 || (e as { code?: string }).code === 'ENOENT') throw e;
+      Bun.sleepSync(400 * attempt);
+    }
+  }
+}
+
 async function run(cmd: string, args: string[]): Promise<string> {
-  const proc = Bun.spawn([cmd, ...args], { stdout: 'pipe', stderr: 'pipe' });
+  // FFMPEG_THREADS caps encoder threads (x264 memory grows with threads) on small servers.
+  const threads = Number(process.env.FFMPEG_THREADS ?? 0);
+  if (cmd === FFMPEG && threads > 0 && args.length > 1) args = [...args.slice(0, -1), '-threads', String(threads), args[args.length - 1]!];
+  const proc = spawnWithRetry([cmd, ...args]);
   const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
   if (code !== 0) throw new Error(`${path.basename(cmd)} exited with ${code}: ${err.split('\n').slice(-8).join('\n')}`);
   return out;
@@ -151,4 +166,83 @@ export async function generateTestSignal(outFile: string, opts: { seconds: numbe
 /** SRT → WebVTT (browsers play VTT). */
 export function srtToVtt(srt: string): string {
   return 'WEBVTT\n\n' + srt.replace(/\r/g, '').replace(/^\d+\n(?=\d\d:)/gm, '').replace(/(\d\d:\d\d:\d\d),(\d{3})/g, '$1.$2').trim() + '\n';
+}
+
+export interface DetailedProbe extends ProbeResult {
+  container: string;
+  bitrate: number | null;
+  sizeBytes: number | null;
+  videoCodec: string;
+  frameRate: number | null;
+  audio: { index: number; codec: string; language: string; channels: number | null; title: string | null }[];
+  /** Text subtitle streams can become WebVTT; bitmap ones (PGS, VobSub) cannot. */
+  subtitles: { index: number; codec: string; language: string; title: string | null; isText: boolean; isDefault: boolean; isForced: boolean }[];
+}
+
+const TEXT_SUBTITLE_CODECS = new Set(['subrip', 'srt', 'ass', 'ssa', 'mov_text', 'webvtt', 'text']);
+
+/** Everything the upload pipeline needs to know about a source file. Throws if it is not a playable video. */
+export async function probeDetailed(file: string): Promise<DetailedProbe> {
+  let raw: string;
+  try {
+    raw = await run(FFPROBE, ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', file]);
+  } catch (e) {
+    throw new Error(`Not a readable video file (${(e as Error).message.split('\n').filter(Boolean).pop() ?? 'ffprobe failed'})`);
+  }
+  const json = JSON.parse(raw) as {
+    streams: {
+      index: number;
+      codec_type: string;
+      codec_name?: string;
+      width?: number;
+      height?: number;
+      channels?: number;
+      avg_frame_rate?: string;
+      disposition?: { default?: number; forced?: number; attached_pic?: number };
+      tags?: { language?: string; title?: string };
+    }[];
+    format: { duration?: string; format_name?: string; bit_rate?: string; size?: string };
+  };
+  const video = json.streams.find((s) => s.codec_type === 'video' && !s.disposition?.attached_pic);
+  if (!video) throw new Error('The file has no video stream');
+  const duration = Number(json.format.duration ?? 0);
+  if (!(duration > 0)) throw new Error('The video has no duration (damaged or incomplete file)');
+  if (!video.width || !video.height) throw new Error('The video stream has no picture size');
+  const [num, den] = (video.avg_frame_rate ?? '0/1').split('/').map(Number);
+  const audio = json.streams.filter((s) => s.codec_type === 'audio');
+  const subs = json.streams.filter((s) => s.codec_type === 'subtitle');
+  return {
+    durationSeconds: Math.round(duration),
+    width: video.width,
+    height: video.height,
+    audioLanguages: audio.map((s) => toIso1(s.tags?.language)),
+    container: json.format.format_name ?? 'unknown',
+    bitrate: Number(json.format.bit_rate) || null,
+    sizeBytes: Number(json.format.size) || null,
+    videoCodec: video.codec_name ?? 'unknown',
+    frameRate: num && den ? Math.round((num / den) * 100) / 100 : null,
+    audio: audio.map((s, i) => ({ index: i, codec: s.codec_name ?? 'unknown', language: toIso1(s.tags?.language), channels: s.channels ?? null, title: s.tags?.title ?? null })),
+    subtitles: subs.map((s, i) => ({
+      index: i,
+      codec: s.codec_name ?? 'unknown',
+      language: toIso1(s.tags?.language),
+      title: s.tags?.title ?? null,
+      isText: TEXT_SUBTITLE_CODECS.has(s.codec_name ?? ''),
+      isDefault: !!s.disposition?.default,
+      isForced: !!s.disposition?.forced,
+    })),
+  };
+}
+
+/** A JPEG frame from `atSeconds` into the video, at most 640 px wide. */
+export async function extractThumbnail(input: string, outFile: string, atSeconds: number) {
+  await mkdir(path.dirname(outFile), { recursive: true });
+  await run(FFMPEG, ['-y', '-v', 'error', '-ss', String(Math.max(0, atSeconds)), '-i', input, '-frames:v', '1', '-vf', "scale='min(640,iw)':-2", '-q:v', '3', outFile]);
+}
+
+/** Converts the n-th subtitle stream of a video (or a whole .srt/.ass/.vtt file when streamIndex is null) to WebVTT. */
+export async function convertSubtitleToVtt(input: string, outFile: string, streamIndex: number | null) {
+  await mkdir(path.dirname(outFile), { recursive: true });
+  const map = streamIndex == null ? [] : ['-map', `0:s:${streamIndex}`];
+  await run(FFMPEG, ['-y', '-v', 'error', '-i', input, ...map, '-f', 'webvtt', outFile]);
 }

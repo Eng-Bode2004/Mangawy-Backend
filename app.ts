@@ -2,12 +2,13 @@ import { env } from './config/env';
 import { connectMongo } from './infrastructure/database/mongo';
 import { createMailer, SmtpMailer } from './infrastructure/email/mailer';
 import { initIdentity, JwksOAuthVerifier } from './Modules/Identity_Services';
-import { initStreaming } from './Modules/streaming';
+import { initStreaming, startBackgroundJobs } from './Modules/streaming';
 import { createApp } from './server';
 
 await connectMongo(env.mongoUri);
 await initIdentity({ bootstrapAdminEmail: process.env.BOOTSTRAP_ADMIN_EMAIL });
 await initStreaming();
+startBackgroundJobs();
 
 const mailer = createMailer();
 if (mailer instanceof SmtpMailer) {

@@ -118,4 +118,143 @@ const processingJobSchema = new Schema<IMediaProcessingJob>(
 );
 export const MediaProcessingJob = model<IMediaProcessingJob>('MediaProcessingJob', processingJobSchema);
 
-export const mediaModels = [StorageProvider, MediaAsset, MediaProcessingJob];
+
+export const UPLOAD_STATUSES = ['UPLOADING', 'UPLOADED', 'INSPECTING', 'NEEDS_REVIEW', 'QUEUED', 'PROCESSING', 'READY', 'FAILED', 'DUPLICATE', 'CANCELLED', 'EXPIRED'] as const;
+export type UploadStatus = (typeof UPLOAD_STATUSES)[number];
+export const MATCH_STATUSES = ['AUTO', 'SUGGESTED', 'MANUAL', 'UNMATCHED'] as const;
+
+export interface UploadMatchCandidate {
+  anime_id: string;
+  title: string;
+  format: string | null;
+  season_year: number | null;
+  score: number;
+}
+
+export interface UploadMatch {
+  status: (typeof MATCH_STATUSES)[number];
+  confidence: number;
+  anime_id: string | null;
+  episode_id: string | null;
+  season_number: number | null;
+  episode_number: number | null;
+  /** What the file name and folders said. */
+  parsed: { title: string | null; season: number | null; episode: number | null; special: string | null; year: number | null; resolution: string | null; group: string | null; version: number | null };
+  candidates: UploadMatchCandidate[];
+  /** Why it is not AUTO (shown in the review list). */
+  reasons: string[];
+  matched_at: Date | null;
+  matched_by: string | null;
+}
+
+export interface UploadProbe {
+  duration_seconds: number;
+  width: number;
+  height: number;
+  container: string;
+  video_codec: string;
+  frame_rate: number | null;
+  bitrate: number | null;
+  audio: { index: number; codec: string; language: string; channels: number | null; title: string | null }[];
+  subtitles: { index: number; codec: string; language: string; title: string | null; isText: boolean; isDefault: boolean; isForced: boolean }[];
+}
+
+export interface IVideoUpload {
+  _id: string;
+  /** Files uploaded together (one folder or one drop). */
+  batch_id: string;
+  status: UploadStatus;
+  original_filename: string;
+  /** Path inside the dropped folder ("Frieren/Season 1/01.mkv"); used for matching. */
+  relative_path: string;
+  size_bytes: number;
+  mime_type: string | null;
+  /** Browser-side identity (name + size + modified time) so a re-dropped file resumes. */
+  fingerprint: string;
+  chunk_size: number;
+  total_chunks: number;
+  received_chunks: number[];
+  bytes_received: number;
+  sha256: string | null;
+  duplicate_of: string | null;
+  match: UploadMatch;
+  probe: UploadProbe | null;
+  /** Subtitle files dropped next to the video ("01.ar.srt"). */
+  sidecar_subtitles: { language: string; filename: string; temp_name: string; is_default: boolean }[];
+  replace_existing: boolean;
+  /** Pipeline stages finished, so a retry resumes where it failed. */
+  stages_done: string[];
+  stage: string | null;
+  error: string | null;
+  attempts: number;
+  job_id: string | null;
+  streaming_asset_ids: string[];
+  subtitle_languages: string[];
+  thumbnail_media_id: string | null;
+  uploaded_by: string | null;
+  last_activity_at: Date;
+  completed_at: Date | null;
+  created_at: Date;
+  updated_at: Date;
+}
+
+const matchSchema = new Schema<UploadMatch>(
+  {
+    status: { type: String, enum: MATCH_STATUSES, required: true, default: 'UNMATCHED' },
+    confidence: { type: Number, default: 0 },
+    anime_id: { type: String, default: null },
+    episode_id: { type: String, default: null },
+    season_number: { type: Number, default: null },
+    episode_number: { type: Number, default: null },
+    parsed: { type: Schema.Types.Mixed, default: {} },
+    candidates: { type: Schema.Types.Mixed, default: () => [] },
+    reasons: { type: [String], default: [] },
+    matched_at: { type: Date, default: null },
+    matched_by: { type: String, default: null },
+  },
+  { _id: false },
+);
+
+/** 5.5 video_uploads: admin uploads of episode files, from first chunk to streamable episode. */
+const videoUploadSchema = new Schema<IVideoUpload>(
+  {
+    _id: uuidId,
+    batch_id: { type: String, required: true, index: true },
+    status: { type: String, enum: UPLOAD_STATUSES, required: true, default: 'UPLOADING' },
+    original_filename: { type: String, required: true, maxlength: 255 },
+    relative_path: { type: String, required: true, maxlength: 1024 },
+    size_bytes: { type: Number, required: true, min: 1 },
+    mime_type: { type: String, maxlength: 100, default: null },
+    fingerprint: { type: String, required: true, maxlength: 128 },
+    chunk_size: { type: Number, required: true },
+    total_chunks: { type: Number, required: true },
+    received_chunks: { type: [Number], default: [] },
+    bytes_received: { type: Number, default: 0 },
+    sha256: { type: String, maxlength: 64, default: null },
+    duplicate_of: { type: String, default: null },
+    match: { type: matchSchema, required: true, default: () => ({}) },
+    probe: { type: Schema.Types.Mixed, default: null },
+    sidecar_subtitles: { type: Schema.Types.Mixed, default: () => [] },
+    replace_existing: { type: Boolean, default: false },
+    stages_done: { type: [String], default: [] },
+    stage: { type: String, default: null },
+    error: { type: String, maxlength: 4000, default: null },
+    attempts: { type: Number, default: 0 },
+    job_id: { type: String, default: null },
+    streaming_asset_ids: { type: [String], default: [] },
+    subtitle_languages: { type: [String], default: [] },
+    thumbnail_media_id: { type: String, default: null },
+    uploaded_by: ref('User', false),
+    last_activity_at: { type: Date, required: true, default: () => new Date() },
+    completed_at: { type: Date, default: null },
+  },
+  { ...tableOptions('video_uploads'), minimize: false },
+);
+videoUploadSchema.index({ status: 1, updated_at: -1 });
+videoUploadSchema.index({ 'match.episode_id': 1 });
+videoUploadSchema.index({ sha256: 1 }, { partialFilterExpression: { sha256: { $type: 'string' } } });
+videoUploadSchema.index({ uploaded_by: 1, fingerprint: 1, status: 1 });
+videoUploadSchema.index({ created_at: -1 });
+export const VideoUpload = model<IVideoUpload>('VideoUpload', videoUploadSchema);
+
+export const mediaModels = [StorageProvider, MediaAsset, MediaProcessingJob, VideoUpload];

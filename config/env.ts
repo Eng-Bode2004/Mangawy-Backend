@@ -78,6 +78,42 @@ export const env = {
     allowPrivateOrigins: process.env.ALLOW_PRIVATE_ORIGINS === '1',
   },
 
+  /** Background jobs: catalogue sync and upload processing. */
+  jobs: {
+    /** Run the job worker in this process ('0' = enqueue only, e.g. API-only replicas). */
+    workerEnabled: process.env.JOB_WORKER !== '0',
+    /** Jobs run at the same time by this process. */
+    concurrency: Number(process.env.JOB_CONCURRENCY ?? 3),
+    /** Video processing jobs (ffmpeg) at the same time. */
+    processingConcurrency: Number(process.env.VIDEO_PROCESSING_CONCURRENCY ?? 1),
+    /** Recurring catalogue sync (airing episodes, refresh, discovery, audit). */
+    scheduleEnabled: process.env.SYNC_SCHEDULE !== '0',
+    /** AniList requests per minute (AniList allows 30 at present). */
+    aniListRequestsPerMinute: Number(process.env.ANILIST_REQUESTS_PER_MINUTE ?? 25),
+  },
+
+  /** Catalogue built from AniList. */
+  catalog: {
+    /** Publish discovered titles and their episode records straight away (episodes show as missing video). */
+    autoPublish: process.env.CATALOG_AUTO_PUBLISH !== '0',
+    /** Include 18+ titles in discovery. */
+    includeAdult: process.env.CATALOG_INCLUDE_ADULT === '1',
+  },
+
+  /** Admin video uploads. */
+  uploads: {
+    /** Largest single video file. */
+    maxFileBytes: Number(process.env.UPLOAD_MAX_FILE_BYTES ?? 20 * 1024 ** 3),
+    /** Chunk size the dashboard sends (bytes). */
+    chunkBytes: Number(process.env.UPLOAD_CHUNK_BYTES ?? 8 * 1024 ** 2),
+    /** Unfinished uploads are deleted after this many hours without activity. */
+    staleHours: Number(process.env.UPLOAD_STALE_HOURS ?? 72),
+    /** Streaming formats produced from each upload. */
+    protocols: (process.env.UPLOAD_PROTOCOLS ?? 'HLS,MP4').split(',').map((s) => s.trim().toUpperCase()).filter(Boolean) as ('HLS' | 'DASH' | 'MP4')[],
+    /** Access type given to an uploaded episode's title when it has no access rule yet. */
+    defaultAccess: (process.env.UPLOAD_DEFAULT_ACCESS ?? 'FREE').toUpperCase() as 'FREE' | 'PREMIUM',
+  },
+
   googleClientIds: list(process.env.GOOGLE_CLIENT_IDS),
   appleClientIds: list(process.env.APPLE_CLIENT_IDS),
 } as const;
