@@ -38,6 +38,12 @@ Modules/Identity_Services/
 tests/          end-to-end API tests
 ```
 
+Streaming modules (see **Streaming** below): `Modules/Anime_Services` (catalogue),
+`Media_Services` (storage, ffmpeg packaging, signed playback URLs),
+`Content_Access_Services` (providers, agreements, licenses, access rules, playback
+engine), `Progress_Services`, `Subscription_Services`, `Integrations_Services` (AniList),
+`Audit_Services`; wired together in `Modules/streaming.ts`.
+
 Collections and fields follow the Identity data model (snake_case, UUID `_id`, the
 same unique indexes). JSON responses are camelCase. Two MongoDB-specific choices:
 
@@ -63,6 +69,10 @@ same unique indexes). JSON responses are camelCase. Two MongoDB-specific choices
 | | `POST /auth/code/send` | `{ email, purpose: VERIFY_EMAIL\|PASSWORD_RESET }` (the app's `verifyEmail` / `resetPassword` also work): emails a 5-digit code. Always 202 |
 | | `POST /auth/code/verify` | `{ email, code, purpose }` → `{ verified: true }`, or `{ token }` for `/auth/password/reset`. A code works once, 10 minutes, 5 tries |
 | | `POST /auth/password/forgot`, `POST /auth/password/reset` | `{ email }`; `{ token, password }`: link works once, signs out everywhere |
+| **Admin sign-in** | `POST /admin/auth/login` | `{ email, password }` → `{ step: EMAIL_CODE, challengeToken, firstTimeSetup, emailHint }` and emails a 5-digit code. First time for an `ADMIN_EMAILS` address: the password typed becomes the admin password once the code is confirmed |
+| | `POST /admin/auth/verify-code` | `{ challengeToken, code }` → `{ step: TOTP, challengeToken }` if 2FA is on, else `{ step: DONE, accessToken, refreshToken, me }` |
+| | `POST /admin/auth/verify-2fa` | `{ challengeToken, code }`: authenticator or recovery code → `DONE` |
+| | `POST /admin/auth/resend` | `{ challengeToken }`: new code (60 s cooldown) |
 | **Me** | `GET /me` | user, profile, preferences, roles, permissions |
 | | `PATCH /me` | `{ username }` |
 | | `DELETE /me` | `{ password? }`: soft delete, signs out everywhere |
@@ -83,6 +93,12 @@ Errors: `{ "error": { "code", "message", "field"?, "details"? } }`. Codes includ
 `VALIDATION_FAILED` 400, `UNAUTHENTICATED` / `INVALID_CREDENTIALS` / `INVALID_TOKEN` 401,
 `FORBIDDEN` / `ACCOUNT_DISABLED` 403, `NOT_FOUND` 404, `CONFLICT` 409, `ACCOUNT_LOCKED` 423,
 `RATE_LIMITED` 429.
+
+### Admin dashboard API
+
+Every `/admin/*` route (except `/admin/auth`) needs an **admin-dashboard session** (from `/admin/auth`, 12 hours, not extended) and the `admin:access` permission; app sessions get `403 ADMIN_SESSION_REQUIRED`. Besides users/roles above: `GET /admin/stats/overview` (totals, DAU/WAU/MAU, signups per day, roles), `GET /admin/system/health`, `GET /admin/audit?action=&page=`, `GET /admin/users/:id/sessions`. Every dashboard action is written to `admin_audit_logs`.
+
+Local testing: `bun run dev:memory` runs the API on a throwaway in-memory database and prints emailed codes in the console instead of sending them.
 
 ## Roles
 
@@ -107,3 +123,85 @@ Built-in roles can't be renamed or deleted. Protect routes in other modules with
   endpoints are rate-limited (in memory; move to Redis when running more than one server).
 - Google / Apple ID tokens are checked against the providers' published keys; an
   existing account is linked only when the provider says the email is verified.
+
+## Streaming
+
+Mangawy streams only video it has the rights to: files **Mangawy hosts** (adapter
+`MANGAWY_STORAGE`) or a **licensed partner's origin** (`LICENSED_ORIGIN`). A provider
+can be enabled only with a recorded, verified, current, commercial distribution
+agreement that includes STREAMING; a viewer gets a stream only when, at that moment:
+
+1. the episode has an access rule (episode rule overrides title rule): `FREE`,
+   `PREMIUM` (entitled subscription at or above the plan tier), `PURCHASE`/`RESTRICTED`
+   (needs a grant). No rule → refused;
+2. the provider has an **active license** for the title, for STREAMING, in date, whose
+   territories include the viewer's country (from `GEO_COUNTRY_HEADER`) or `WW`;
+3. the provider's agreement still covers it.
+
+Every authorization is a `streaming_sessions` row (who, which license, rule, grant or
+subscription, country) and an audit entry (`playback.authorized` / `playback.denied`).
+
+**Playback URLs.** Mangawy-hosted files are served at
+`/api/v1/playback/<token>/<file>`. The token is HMAC-signed (key derived from
+`JWT_SECRET`), scoped to one package folder (or one file), expires (≤ 6 h and never past
+the license end), and every request also checks the session is still active, so ending a
+session, revoking a license or cancelling a subscription stops playback within seconds
+(410). Licensed origins get HMAC query signing (`expires` + `token =
+HMAC-SHA256(secret, "<path>:<expires>")`) with the secret read from the env var the
+provider names. Any origin may load signed media (CORS `*`; the URL is the credential).
+
+**Reliability.** Each provider call goes through a concurrency limit → circuit breaker
+(5 failures, 30 s) → retries with backoff (transient errors only) → timeout with
+cancellation. Errors are classified (`TIMEOUT`, `UNAVAILABLE`, `NOT_FOUND`, `EXPIRED`,
+`UNAUTHORIZED`, `INVALID_ASSET`, `RATE_LIMITED`, `CIRCUIT_OPEN`, `MISCONFIGURED`,
+`UNSAFE_URL`, …), logged as JSON lines and to `application_errors` (30 days), and
+counted in `/admin/streaming/metrics`. A failing source falls back to the next one.
+Partner URLs go through an SSRF guard (HTTPS, host allow-list, no private IPs, no
+redirects, size cap) and web pages (embed/player HTML) are rejected as sources.
+
+### Endpoints
+
+| | Method & path | Notes |
+| --- | --- | --- |
+| **Catalogue** (public) | `GET /catalog/anime?q=&genre=&format=&status=&season=&year=&sort=popular\|score\|newest\|title&page=&limit=&lang=ar` | search (titles and translations) |
+| | `GET /catalog/genres`, `/catalog/anime/:id`, `/catalog/anime/:id/seasons`, `/catalog/anime/:id/episodes?seasonId=&lang=` | episodes say `hasVideo` and audio languages |
+| **Stream** (signed in) | `GET /stream/episodes/:episodeId/sources` | access decision + ranked sources (no URLs) + unavailable reasons |
+| | `POST /stream/sessions` `{ episodeId, assetId?, audioLanguage? }` | → 201 playback info: source URL, alternatives, subtitles, qualities, audio, skip intro/outro, next/previous, resume. Errors: 402 `SUBSCRIPTION_REQUIRED`, 451 `TERRITORY_RESTRICTED` / `LICENSE_UNAVAILABLE`, 403 (no rule), 503 `STREAM_UNAVAILABLE` |
+| | `GET /stream/sessions/:id`, `POST …/refresh`, `GET …/subtitles`, `GET …/qualities`, `POST …/fallback {reason}`, `POST …/end` | refresh re-checks access, license and country |
+| **Progress** (signed in) | `PUT /progress/episodes/:id {positionSeconds, durationSeconds, clientUpdatedAt?}`, `POST …/complete`, `GET /progress/episodes/:id`, `GET /progress/anime/:id`, `GET /progress/continue` | stale updates ignored; ≥ 90 % or past the outro = watched |
+| **Admin** (`streaming:manage`, `licenses:manage`, `catalog:manage`) | `/admin/streaming/providers` (CRUD, `PUT :id/agreement`, `:id/enable`, `:id/disable`, `:id/health-check`), `/failures`, `/metrics`, `/licenses` (+ `:id/revoke`), `/licensing/anime/:id`, `/episodes/:id/assets`, `/assets` (licensed-origin references), `/assets/:id/verify`, `/episodes/:id/subtitles`, `/rules`, `/grants`, `/mappings`, `/plans`, `/subscriptions` | every change is audited |
+| | `/admin/catalog/anime` (CRUD), `/anime/:id/seasons`, `/seasons/:id/episodes`, `/episodes/:id` (skip markers, translations), `/integrations`, `/anilist/search`, `/anilist/browse`, `POST /anilist/import {anilistId}` | AniList = metadata only; imports start unpublished |
+
+### Adding real episodes
+
+```bash
+# 1. In the dashboard (Streaming): record the provider's agreement, enable it,
+#    add a license for the title, publish the title. (Or the admin API above.)
+# 2. Package a video file Mangawy has the rights to into Mangawy storage:
+bun run ingest -- --episode <episodeId> --provider <providerId> --file ./ep01.mkv \
+    --protocols HLS,DASH,MP4 --audio ja,ar --sub ar=./ep01.ar.srt --sub en=./ep01.en.vtt --default-sub ar
+# 3. Add an access rule (FREE / PREMIUM …) for the title: POST /admin/streaming/rules
+```
+
+Packaging makes a 360p + 720p ladder (fMP4 HLS with one audio rendition per language,
+DASH, progressive MP4). Subtitles: WebVTT or SRT (converted); ASS is refused.
+
+### Try it locally
+
+`bun run dev:demo` starts the API on an in-memory database and packages **Mangawy Test
+Signal**: three 40-second episodes of original test video (colour bars, two audio
+languages, Arabic and English subtitles; episode 3 is premium). Run the website with
+`npm run dev` in `Mangawy Website` (it proxies `/api` to `localhost:4000`) and open
+`/app/stream`. Local viewers count as Egypt (`GEO_DEFAULT_COUNTRY` defaults to `EG` in
+demo mode only).
+
+### Deployment checklist
+
+- **ffmpeg** on the server (only for ingest) and a **persistent volume** at `MEDIA_ROOT`.
+- `PUBLIC_API_URL` = the public API origin; the website's origin in `CORS_ORIGINS`.
+- A CDN/proxy that sets the viewer's country in `GEO_COUNTRY_HEADER`, and no way to
+  reach the API around it (otherwise the header can be forged).
+- One env var per licensed-origin signing secret.
+- Rate limits and caches are in memory: one API instance, or move them to Redis.
+- Object storage (S3/R2) for media needs presigning credentials and is not wired yet:
+  public CDN buckets work; private ones return `MISCONFIGURED`.

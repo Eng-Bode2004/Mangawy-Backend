@@ -21,3 +21,9 @@ export function errorHandler(err: unknown, req: Request, res: Response, _next: N
   }
   res.status(e.status).json({ error: { code: e.code, message: e.message, ...(e.field ? { field: e.field } : {}), ...(e.details ? { details: e.details } : {}) } });
 }
+
+/** Absolute API origin for URLs handed to clients (PUBLIC_API_URL, else this request's host). */
+export function apiBaseOf(req: Request): string {
+  const configured = (process.env.PUBLIC_API_URL ?? '').replace(/\/+$/, '');
+  return configured || `${req.protocol}://${req.get('host')}`;
+}

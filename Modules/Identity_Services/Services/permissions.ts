@@ -14,6 +14,9 @@ export const PERMISSIONS = {
   'shops:create': 'Open a shop (merchant console)',
   'shops:review': 'Approve or reject shops',
   'content:moderate': 'Hide community posts and comments',
+  'catalog:manage': 'Create and publish anime, seasons and episodes; import metadata',
+  'streaming:manage': 'Register content providers, streaming assets and subtitles',
+  'licenses:manage': 'Verify distribution agreements, manage licenses and access rules',
 } as const;
 
 export type PermissionName = keyof typeof PERMISSIONS;

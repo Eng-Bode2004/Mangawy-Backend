@@ -58,6 +58,26 @@ export const env = {
    */
   adminEmails: list(process.env.ADMIN_EMAILS ?? 'mangawyplatform@gmail.com').map((e) => e.toLowerCase()),
 
+  /** Streaming, media storage and content access. */
+  streaming: {
+    /** Folder holding LOCAL storage provider files (HLS/DASH packages, subtitles). */
+    mediaRoot: process.env.MEDIA_ROOT ?? './media',
+    /** Absolute API origin put in playback URLs; derived from the request when empty. */
+    publicApiUrl: (process.env.PUBLIC_API_URL ?? '').replace(/\/+$/, ''),
+    /** A playback session dies this long after its last refresh (the player refreshes every few minutes). */
+    sessionTtlSeconds: Number(process.env.PLAYBACK_SESSION_TTL_SECONDS ?? 600),
+    /** Hard cap on one playback URL; after it the player asks for a fresh session. */
+    urlMaxAgeSeconds: Number(process.env.PLAYBACK_URL_MAX_AGE_SECONDS ?? 6 * 3600),
+    /** Simultaneous playback sessions per account; the oldest ends when exceeded. */
+    maxSessionsPerUser: Number(process.env.MAX_PLAYBACK_SESSIONS_PER_USER ?? 3),
+    /** Header a trusted proxy/CDN sets to the viewer's country (Cloudflare: cf-ipcountry). */
+    countryHeader: (process.env.GEO_COUNTRY_HEADER ?? 'cf-ipcountry').toLowerCase(),
+    /** Country used when the header is missing (development only; leave empty in production). */
+    defaultCountry: (process.env.GEO_DEFAULT_COUNTRY ?? '').toUpperCase(),
+    /** Lets licensed origins live on private/loopback addresses (tests only). */
+    allowPrivateOrigins: process.env.ALLOW_PRIVATE_ORIGINS === '1',
+  },
+
   googleClientIds: list(process.env.GOOGLE_CLIENT_IDS),
   appleClientIds: list(process.env.APPLE_CLIENT_IDS),
 } as const;
