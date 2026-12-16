@@ -7,9 +7,18 @@ import { errorHandler, notFoundHandler } from './common/http';
 import { identityRouter, type IdentityDeps } from './Modules/Identity_Services';
 import { streamingRouter } from './Modules/streaming';
 
+/** Where start-up is. `failed` keeps retrying; `step` and `error` say what failed. */
+export interface StartupStatus {
+  state: 'starting' | 'ready' | 'failed';
+  step?: string;
+  error?: string;
+  /** Steps that failed without stopping the API (an index build, the media folder). */
+  warnings?: string[];
+}
+
 export interface AppOptions {
-  /** While this returns false, every route except /health answers 503 STARTING. */
-  isReady?: () => boolean;
+  /** Until it says `ready`, every route except /health answers 503 STARTING. */
+  status?: () => StartupStatus;
 }
 
 /** Builds the HTTP app (no listening, no database), so tests can use it too. */
@@ -25,12 +34,21 @@ export function createApp(deps: IdentityDeps, opts: AppOptions = {}) {
   const mediaCors = cors({ origin: '*', methods: ['GET', 'HEAD', 'OPTIONS'], exposedHeaders: ['Content-Length', 'Content-Range', 'Accept-Ranges'], maxAge: 86400 });
   app.use((req, res, next) => (/^\/api\/v1\/(playback|media\/public)\//.test(req.path) ? mediaCors(req, res, next) : apiCors(req, res, next)));
 
-  // /health answers as soon as the port is open, so the platform's health check
-  // passes while start-up (index builds against the database) is still running.
-  const isReady = opts.isReady ?? (() => true);
-  app.get('/health', (_req, res) => res.json({ ok: true, ready: isReady() }));
+  // /health answers as soon as the port is open: 200 while starting and when
+  // ready, 503 with the failed step while start-up fails (it keeps retrying).
+  // The platform's health check, and its log, then show why a deploy failed.
+  const status = opts.status ?? ((): StartupStatus => ({ state: 'ready' }));
+  app.get('/health', (_req, res) => {
+    const s = status();
+    if (s.state === 'failed') {
+      res.set('Retry-After', '15');
+      res.status(503).json({ ok: false, ready: false, state: s.state, step: s.step, error: s.error });
+      return;
+    }
+    res.json({ ok: true, ready: s.state === 'ready', state: s.state, warnings: s.warnings?.length ?? 0 });
+  });
   app.use((_req, res, next) => {
-    if (isReady()) return next();
+    if (status().state === 'ready') return next();
     res.set('Retry-After', '5');
     next(new AppError('STARTING', 'The server is starting. Try again in a few seconds.'));
   });

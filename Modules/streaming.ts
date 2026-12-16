@@ -19,18 +19,45 @@ import { progressModels } from './Progress_Services/Models';
 import { progressRouter } from './Progress_Services/Routes';
 import { subscriptionModels } from './Subscription_Services';
 
-/** Indexes and the LOCAL storage provider. Run once at start-up. */
-export async function initStreaming() {
-  const models = [...animeModels, ...mediaModels, ...contentAccessModels, ...progressModels, ...subscriptionModels, ...integrationModels, BackgroundJob];
-  await Promise.all(models.map((m) => (m as unknown as { syncIndexes(): Promise<unknown> }).syncIndexes()));
-  await syncAuditIndexes();
-  const keyed = await backfillTitleKeys();
-  if (keyed) console.info(`[catalog] title keys added to ${keyed} titles`);
-  await mkdir(mediaRoot(), { recursive: true });
-  await localStorageProvider();
-  await uploadsProvider();
+/**
+ * Indexes, the LOCAL storage provider and job handlers. Run at start-up.
+ *
+ * None of these steps stops the API: a failed index build or an unwritable
+ * media folder breaks one feature, not sign-in or the catalogue, so each
+ * failure is logged as a `[start] WARNING` and returned instead of thrown.
+ * Returns one line per failed step (empty when everything worked).
+ */
+export async function initStreaming(): Promise<string[]> {
+  const warnings: string[] = [];
+  const warn = (step: string, e: unknown) => {
+    const line = `${step}: ${(e as Error)?.message ?? String(e)}`;
+    warnings.push(line);
+    console.warn(`[start] WARNING ${line}`);
+  };
+  const attempt = async (step: string, fn: () => Promise<unknown>) => {
+    try {
+      await fn();
+    } catch (e) {
+      warn(step, e);
+    }
+  };
+
+  // Job handlers are in-memory only and cannot fail.
   registerCatalogJobs();
   registerUploadJobs();
+
+  const models = [...animeModels, ...mediaModels, ...contentAccessModels, ...progressModels, ...subscriptionModels, ...integrationModels, BackgroundJob] as unknown as { modelName: string; syncIndexes(): Promise<unknown> }[];
+  const results = await Promise.allSettled(models.map((m) => m.syncIndexes()));
+  results.forEach((r, i) => r.status === 'rejected' && warn(`indexes of ${models[i]!.modelName}`, r.reason));
+  await attempt('audit indexes', syncAuditIndexes);
+  await attempt('title keys', async () => {
+    const keyed = await backfillTitleKeys();
+    if (keyed) console.info(`[catalog] title keys added to ${keyed} titles`);
+  });
+  await attempt(`media folder ${mediaRoot()} (set MEDIA_ROOT to a writable folder)`, () => mkdir(mediaRoot(), { recursive: true }));
+  await attempt('local storage provider', localStorageProvider);
+  await attempt('uploads provider', uploadsProvider);
+  return warnings;
 }
 
 let started = false;

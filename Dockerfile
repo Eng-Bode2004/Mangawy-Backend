@@ -35,6 +35,9 @@ RUN set -e \
  && bun --version && ffmpeg -version | head -1
 
 WORKDIR /app
+# Uploaded videos and HLS packages (MEDIA_ROOT, ./media by default). Writable by
+# any user, in case the platform runs the app as a non-root user.
+RUN mkdir -p media && chmod 1777 media
 COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile --production
 COPY . .
