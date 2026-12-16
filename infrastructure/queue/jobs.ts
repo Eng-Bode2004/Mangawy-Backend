@@ -447,17 +447,20 @@ export const schedulerRunning = () => scheduleTimer !== null;
 
 export const scheduledJobs = () => recurring.map((r) => ({ name: r.name, everyMinutes: Math.round(r.everyMs / 60_000) }));
 
-export function startScheduler(tickMs = 60_000) {
+/** Queues due recurring jobs every `tickMs`; the first check waits `firstTickMs` so a fresh start stays light. */
+export function startScheduler(tickMs = 60_000, firstTickMs = tickMs) {
   if (scheduleTimer) return;
   const tick = async () => {
     for (const r of recurring) await tickRecurring(r).catch((e: Error) => log.warn('Scheduled enqueue failed', { name: r.name, error: e.message }));
   };
-  void tick();
-  scheduleTimer = setInterval(() => void tick(), tickMs);
+  scheduleTimer = setTimeout(() => {
+    void tick();
+    scheduleTimer = setInterval(() => void tick(), tickMs);
+  }, firstTickMs);
   log.info('Sync schedule started', { jobs: recurring.map((r) => `${r.name}/${Math.round(r.everyMs / 60_000)}m`) });
 }
 
 export function stopScheduler() {
-  if (scheduleTimer) clearInterval(scheduleTimer);
+  if (scheduleTimer) clearTimeout(scheduleTimer);
   scheduleTimer = null;
 }

@@ -36,3 +36,8 @@ report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
 # Local media (MEDIA_ROOT) and test media
 media/
 tmp/
+
+# Test leftovers and crash dumps
+.test-uploads-src/
+hs_err_pid*.log
+*.mdmp
