@@ -12,6 +12,10 @@ bun test                 # starts its own in-memory MongoDB, no setup needed
 bun run typecheck
 ```
 
+Email: put your mailbox's SMTP settings in `.env` (see `.env.example`), then
+`bun run mail:test you@example.com` sends a test email. Without SMTP settings,
+emails (with their codes) are printed in the server console.
+
 First admin: sign up normally, then restart with `BOOTSTRAP_ADMIN_EMAIL=<that email>`.
 
 ## Layout
@@ -56,6 +60,8 @@ same unique indexes). JSON responses are camelCase. Two MongoDB-specific choices
 | | `POST /auth/refresh` | `{ refreshToken }` → new pair (rotates; reuse revokes the session) |
 | | `POST /auth/logout` | signs out this device |
 | | `POST /auth/verify-email`, `POST /auth/verify-email/resend` | `{ token }` from the email link |
+| | `POST /auth/code/send` | `{ email, purpose: VERIFY_EMAIL\|PASSWORD_RESET }` (the app's `verifyEmail` / `resetPassword` also work): emails a 5-digit code. Always 202 |
+| | `POST /auth/code/verify` | `{ email, code, purpose }` → `{ verified: true }`, or `{ token }` for `/auth/password/reset`. A code works once, 10 minutes, 5 tries |
 | | `POST /auth/password/forgot`, `POST /auth/password/reset` | `{ email }`; `{ token, password }`: link works once, signs out everywhere |
 | **Me** | `GET /me` | user, profile, preferences, roles, permissions |
 | | `PATCH /me` | `{ username }` |
