@@ -36,6 +36,12 @@ export const oauthBody = z.object({
 export const refreshBody = z.object({ refreshToken: z.string().min(20).max(200) });
 export const tokenBody = z.object({ token: z.string().min(10) });
 export const forgotBody = z.object({ email });
+/** Accepts the API names and the mobile app's enum names (verifyEmail / resetPassword). */
+const codePurpose = z
+  .enum(['VERIFY_EMAIL', 'PASSWORD_RESET', 'verifyEmail', 'resetPassword'])
+  .transform((p) => (p === 'verifyEmail' ? 'VERIFY_EMAIL' : p === 'resetPassword' ? 'PASSWORD_RESET' : p));
+export const sendCodeBody = z.object({ email, purpose: codePurpose });
+export const verifyCodeBody = z.object({ email, purpose: codePurpose, code: z.string().trim().regex(/^\d{4,8}$/, 'Enter the code from the email.') });
 export const resetBody = z.object({ token: z.string().min(10), password });
 
 // ── Me ──────────────────────────────────────────────────────────────────

@@ -1,6 +1,7 @@
 import { USABLE_STATUSES, type AccountStatus } from '../../../common/constants';
 import { AppError, duplicateKeyField, notFound } from '../../../common/errors';
 import { hashPassword, verifyPassword } from '../../../common/crypto';
+import { renderEmail } from '../../../infrastructure/email/templates';
 import { AuthIdentity, User, UserPreferences, UserProfile, UserSecurity } from '../Models';
 import type { IdentityDeps } from './auth';
 import { accessOf } from './rbac';
@@ -127,7 +128,8 @@ export async function changePassword(userId: string, currentSessionId: string, i
   await UserSecurity.updateOne({ user_id: userId }, { $set: { last_password_changed_at: now, last_security_event_at: now } });
   const signedOut = await revokeAllSessions(userId, currentSessionId);
   if (user.email) {
-    await deps.mailer.send({ to: user.email, kind: 'PASSWORD_CHANGED', subject: 'Your Mangawy password was changed', text: 'Your password was changed. If this was not you, reset it now.' });
+    const language = (await UserPreferences.findOne({ user_id: userId }, { language: 1 }).lean())?.language;
+    await deps.mailer.send({ to: user.email, kind: 'PASSWORD_CHANGED', ...renderEmail('PASSWORD_CHANGED', language) });
   }
   return { signedOutDevices: signedOut };
 }

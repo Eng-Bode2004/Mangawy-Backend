@@ -9,6 +9,7 @@ import { MemoryMailer } from '../infrastructure/email/mailer';
 import { initIdentity, type ExternalIdentity, type OAuthVerifier } from '../Modules/Identity_Services';
 import { AuthIdentity, User, UserSecurity, UserSession } from '../Modules/Identity_Services/Models';
 import { createApp } from '../server';
+import { renderEmail } from '../infrastructure/email/templates';
 
 process.env.DISABLE_RATE_LIMIT = '1';
 
@@ -130,6 +131,63 @@ describe('sign-up and sign-in', () => {
     expect(fifth.body.error.details.retryAfterSeconds).toBeGreaterThan(0);
     // Even the right password waits until the lock ends.
     expect((await api('POST', '/auth/login', { email: 'lock_me@example.com', password: 'correct-horse-1' })).status).toBe(423);
+  });
+});
+
+describe('one-time email codes (the app OTP screens)', () => {
+  test('sign-up emails a 5-digit code that confirms the email once', async () => {
+    const r = await register('code_verify', { language: 'ar' });
+    const mail = mailer.last('VERIFY_EMAIL')!;
+    expect(mail.to).toBe('code_verify@example.com');
+    expect(mail.code).toMatch(/^\d{5}$/);
+    expect(mail.html).toContain('dir="rtl"');
+    expect(mail.html).toContain(mail.code!);
+    expect(mail.text).toContain(mail.code!);
+
+    const wrong = mail.code === '00000' ? '11111' : '00000';
+    expect((await api('POST', '/auth/code/verify', { email: 'code_verify@example.com', code: wrong, purpose: 'verifyEmail' })).status).toBe(401);
+    const ok = await api('POST', '/auth/code/verify', { email: 'code_verify@example.com', code: mail.code, purpose: 'verifyEmail' });
+    expect(ok.body).toEqual({ verified: true });
+    expect((await api('GET', '/me', undefined, r.accessToken)).body.user.accountStatus).toBe('ACTIVE');
+    expect((await api('POST', '/auth/code/verify', { email: 'code_verify@example.com', code: mail.code, purpose: 'verifyEmail' })).status).toBe(401);
+  });
+
+  test('asking again too soon sends nothing, and unknown emails look the same', async () => {
+    await register('code_cooldown');
+    const before = mailer.sent.length;
+    expect((await api('POST', '/auth/code/send', { email: 'code_cooldown@example.com', purpose: 'VERIFY_EMAIL' })).status).toBe(202);
+    expect((await api('POST', '/auth/code/send', { email: 'nobody-here@example.com', purpose: 'VERIFY_EMAIL' })).status).toBe(202);
+    expect(mailer.sent.length).toBe(before);
+  });
+
+  test('password reset by code: send, verify, then set a new password', async () => {
+    await register('code_reset');
+    expect((await api('POST', '/auth/code/send', { email: 'code_reset@example.com', purpose: 'resetPassword' })).status).toBe(202);
+    const mail = mailer.last('PASSWORD_RESET')!;
+    expect(mail.to).toBe('code_reset@example.com');
+    const verified = await api('POST', '/auth/code/verify', { email: 'code_reset@example.com', code: mail.code, purpose: 'resetPassword' });
+    expect(verified.body.token).toBeString();
+    expect((await api('POST', '/auth/password/reset', { token: verified.body.token, password: 'from-a-code-9' })).status).toBe(200);
+    expect((await api('POST', '/auth/login', { email: 'code_reset@example.com', password: 'from-a-code-9' })).status).toBe(200);
+  });
+
+  test('five wrong tries use up the code', async () => {
+    await register('code_guess');
+    const mail = mailer.last('VERIFY_EMAIL')!;
+    const wrong = mail.code === '00000' ? '11111' : '00000';
+    for (let i = 0; i < 5; i++) await api('POST', '/auth/code/verify', { email: 'code_guess@example.com', code: wrong, purpose: 'VERIFY_EMAIL' });
+    const late = await api('POST', '/auth/code/verify', { email: 'code_guess@example.com', code: mail.code, purpose: 'VERIFY_EMAIL' });
+    expect(late.status).toBe(401);
+    expect(late.body.error.details.reason).toBe('TOO_MANY_ATTEMPTS');
+  });
+
+  test('emails are rendered in Arabic and English', () => {
+    const en = renderEmail('PASSWORD_RESET', 'en', { code: '48213', link: 'https://example.com/r?t=1&x=<b>' });
+    expect(en.subject).toBe('Reset your Mangawy password');
+    expect(en.html).toContain('48213');
+    expect(en.html).not.toContain('<b>');
+    expect(renderEmail('VERIFY_EMAIL', 'fr').subject).toBe('Your Mangawy code');
+    expect(renderEmail('VERIFY_EMAIL', 'ar').html).toContain('lang="ar"');
   });
 });
 

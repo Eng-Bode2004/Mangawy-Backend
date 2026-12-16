@@ -27,6 +27,8 @@ function authRoutes(deps: IdentityDeps) {
   r.post('/verify-email', validate({ body: v.tokenBody }), c.verifyEmail);
   r.post('/verify-email/resend', authenticate, emailLimit, c.resendVerification);
   r.post('/password/forgot', emailLimit, validate({ body: v.forgotBody }), c.forgotPassword);
+  r.post('/code/send', emailLimit, validate({ body: v.sendCodeBody }), c.sendCode);
+  r.post('/code/verify', signInLimit, validate({ body: v.verifyCodeBody }), c.verifyCode);
   r.post('/password/reset', signInLimit, validate({ body: v.resetBody }), c.resetPassword);
   return r;
 }

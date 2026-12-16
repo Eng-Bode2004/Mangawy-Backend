@@ -75,6 +75,18 @@ export function createAuthController(deps: IdentityDeps) {
       res.status(202).json({ sent: true });
     },
 
+    async sendCode(req: Request, res: Response) {
+      const { email, purpose } = req.body as z.infer<typeof v.sendCodeBody>;
+      await authService.sendCode(email, purpose, deps);
+      // Same answer whether or not the email has an account.
+      res.status(202).json({ sent: true });
+    },
+
+    async verifyCode(req: Request, res: Response) {
+      const { email, code, purpose } = req.body as z.infer<typeof v.verifyCodeBody>;
+      res.json(await authService.verifyCode(email, code, purpose));
+    },
+
     async resetPassword(req: Request, res: Response) {
       const { token, password } = req.body as z.infer<typeof v.resetBody>;
       await authService.resetPassword(token, password, deps);

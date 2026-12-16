@@ -3,6 +3,7 @@ import { USABLE_STATUSES, type AccountStatus } from '../../../common/constants';
 import { AppError, duplicateKeyField } from '../../../common/errors';
 import { burnPasswordCheck, hashPassword, randomToken, verifyPassword } from '../../../common/crypto';
 import type { Mailer } from '../../../infrastructure/email/mailer';
+import { renderEmail } from '../../../infrastructure/email/templates';
 import { AuthIdentity, User, UserPreferences, UserProfile, UserSecurity, UserSession, type UserDoc } from '../Models';
 import type { DeviceInfo } from './devices';
 import type { OAuthVerifier } from './oauth';
@@ -10,6 +11,7 @@ import { assignRole } from './rbac';
 import { revokeAllSessions, startSession, type TokenPair } from './sessions';
 import { signToken, verifyToken } from './tokens';
 import { checkSecondFactor } from './twoFactor';
+import { consumeCode, issueCode } from './otp';
 
 export interface IdentityDeps {
   mailer: Mailer;
@@ -89,11 +91,19 @@ async function createAccount(input: {
   return user;
 }
 
+/** The account's app language, for emails. */
+async function languageOf(userId: string) {
+  return (await UserPreferences.findOne({ user_id: userId }, { language: 1 }).lean())?.language ?? 'ar';
+}
+
+/** Emails a 5-digit code (for the app) and a one-tap link (for the website). */
 async function sendVerificationEmail(user: { _id: string; email?: string | null }, deps: IdentityDeps) {
   if (!user.email) return;
+  const code = await issueCode(user._id, 'VERIFY_EMAIL');
   const token = await signToken('verify_email', user._id, { email: user.email });
   const link = `${env.appUrl}/verify-email?token=${encodeURIComponent(token)}`;
-  await deps.mailer.send({ to: user.email, kind: 'VERIFY_EMAIL', subject: 'Confirm your Mangawy email', text: `Confirm your email: ${link}`, link });
+  const mail = renderEmail('VERIFY_EMAIL', await languageOf(user._id), { code, link, minutes: env.otpTtlMinutes });
+  await deps.mailer.send({ to: user.email, kind: 'VERIFY_EMAIL', ...mail, code, link });
 }
 
 export async function register(
@@ -116,7 +126,12 @@ export async function register(
     accountType: input.accountType,
     identity: { provider: 'EMAIL', subject: email, email, passwordHash: await hashPassword(input.password), verified: false },
   });
-  await sendVerificationEmail(user, deps);
+  try {
+    await sendVerificationEmail(user, deps);
+  } catch (e) {
+    // The account exists either way; the person can ask for a new code.
+    console.error('[identity] could not send the verification email', e);
+  }
   return { userId: user._id, tokens: await startSession(user._id, device) };
 }
 
@@ -274,6 +289,10 @@ export async function verifyEmail(token: string) {
   const payload = await verifyToken<{ email: string }>('verify_email', token);
   const user = await User.findById(payload.sub);
   if (!user || user.email !== payload.email) throw new AppError('INVALID_TOKEN', 'This link is not valid any more.');
+  return markEmailVerified(user);
+}
+
+async function markEmailVerified(user: InstanceType<typeof User>) {
   if (!user.email_verified) {
     user.email_verified = true;
     user.email_verified_at = new Date();
@@ -297,10 +316,55 @@ export async function forgotPassword(email: string, deps: IdentityDeps) {
   if (!identity) return;
   const user = await User.findById(identity.user_id).lean();
   if (!user || !USABLE_STATUSES.includes(user.account_status as AccountStatus)) return;
-  const security = await securityRow(user._id);
-  const token = await signToken('password_reset', user._id, { pwv: security.last_password_changed_at?.getTime() ?? 0 });
-  const link = `${env.appUrl}/reset-password?token=${encodeURIComponent(token)}`;
-  await deps.mailer.send({ to: identity.email ?? email, kind: 'PASSWORD_RESET', subject: 'Reset your Mangawy password', text: `Reset your password: ${link}`, link });
+  let code: string;
+  try {
+    code = await issueCode(user._id, 'PASSWORD_RESET');
+  } catch (e) {
+    // A code was sent moments ago: stay silent so the answer looks the same for every email.
+    if (e instanceof AppError && e.code === 'RATE_LIMITED') return;
+    throw e;
+  }
+  const link = `${env.appUrl}/reset-password?token=${encodeURIComponent(await resetTokenFor(user._id))}`;
+  const mail = renderEmail('PASSWORD_RESET', await languageOf(user._id), { code, link, minutes: env.otpTtlMinutes });
+  await deps.mailer.send({ to: identity.email ?? email, kind: 'PASSWORD_RESET', ...mail, code, link });
+}
+
+/** Reset token: stops working once the password changes (one use). */
+async function resetTokenFor(userId: string) {
+  const security = await securityRow(userId);
+  return signToken('password_reset', userId, { pwv: security.last_password_changed_at?.getTime() ?? 0 });
+}
+
+// ── One-time codes (the app's "enter the code" screens) ─────────────────
+
+export type CodePurpose = 'VERIFY_EMAIL' | 'PASSWORD_RESET';
+
+/** Sends a code to this email. Same answer whether or not the email has an account. */
+export async function sendCode(email: string, purpose: CodePurpose, deps: IdentityDeps) {
+  if (purpose === 'PASSWORD_RESET') return forgotPassword(email, deps);
+  const user = await User.findOne({ email: email.toLowerCase() }).lean();
+  if (!user || user.email_verified || !USABLE_STATUSES.includes(user.account_status as AccountStatus)) return;
+  try {
+    await sendVerificationEmail(user, deps);
+  } catch (e) {
+    if (e instanceof AppError && e.code === 'RATE_LIMITED') return;
+    throw e;
+  }
+}
+
+/**
+ * Checks a code. VERIFY_EMAIL confirms the email; PASSWORD_RESET returns a
+ * token for `resetPassword` (the app's "new password" screen).
+ */
+export async function verifyCode(email: string, code: string, purpose: CodePurpose) {
+  const user = await User.findOne({ email: email.toLowerCase() });
+  if (!user) throw new AppError('INVALID_TOKEN', 'That code is wrong or has expired.', { field: 'code' });
+  await consumeCode(user._id, purpose, code);
+  if (purpose === 'VERIFY_EMAIL') {
+    await markEmailVerified(user);
+    return { verified: true as const };
+  }
+  return { token: await resetTokenFor(user._id) };
 }
 
 export async function resetPassword(token: string, password: string, deps: IdentityDeps) {
@@ -320,6 +384,6 @@ export async function resetPassword(token: string, password: string, deps: Ident
   await security.save();
   await revokeAllSessions(payload.sub);
   if (identity.email) {
-    await deps.mailer.send({ to: identity.email, kind: 'PASSWORD_CHANGED', subject: 'Your Mangawy password was changed', text: 'Your password was just reset and every device was signed out. If this was not you, contact support.' });
+    await deps.mailer.send({ to: identity.email, kind: 'PASSWORD_CHANGED', ...renderEmail('PASSWORD_CHANGED', await languageOf(payload.sub)) });
   }
 }

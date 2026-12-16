@@ -34,6 +34,24 @@ export const env = {
   maxFailedLogins: Number(process.env.MAX_FAILED_LOGINS ?? 5),
   lockMinutes: Number(process.env.LOCK_MINUTES ?? 15),
 
+  /** Outgoing email (SMTP). Without SMTP_HOST, emails are only printed to the console. */
+  smtp: {
+    host: process.env.SMTP_HOST ?? '',
+    port: Number(process.env.SMTP_PORT ?? 465),
+    /** true for port 465 (TLS from the start), false for 587 (STARTTLS). */
+    secure: (process.env.SMTP_SECURE ?? (Number(process.env.SMTP_PORT ?? 465) === 465 ? 'true' : 'false')) === 'true',
+    user: process.env.SMTP_USER ?? '',
+    pass: process.env.SMTP_PASS ?? '',
+  },
+  /** Sender shown to people, e.g. "Mangawy <mangawy.app@gmail.com>". */
+  mailFrom: process.env.MAIL_FROM ?? process.env.SMTP_USER ?? 'Mangawy <no-reply@mangawy.local>',
+
+  /** One-time email codes (OTP). The mobile app's code screen has 5 boxes. */
+  otpLength: Number(process.env.OTP_LENGTH ?? 5),
+  otpTtlMinutes: Number(process.env.OTP_TTL_MINUTES ?? 10),
+  otpMaxAttempts: Number(process.env.OTP_MAX_ATTEMPTS ?? 5),
+  otpResendSeconds: Number(process.env.OTP_RESEND_SECONDS ?? 60),
+
   googleClientIds: list(process.env.GOOGLE_CLIENT_IDS),
   appleClientIds: list(process.env.APPLE_CLIENT_IDS),
 } as const;
