@@ -7,8 +7,10 @@
 // same discovery search on the message and lists what it finds.
 import Anthropic from '@anthropic-ai/sdk';
 import { logger, metrics } from '../../../infrastructure/observability';
-import { Anime } from '../../Anime_Services/Models';
-import { animeDetails, cards, playableEpisodeCounts } from '../../Anime_Services/Services/catalog';
+import { normalizeTitle } from '../../../common/titles';
+import { Anime, AnimeGenre, Genre } from '../../Anime_Services/Models';
+import { foldArabic } from '../../Anime_Services/Services/arabicTitles';
+import { animeDetails, cards, playableEpisodeCounts, type TitleKind } from '../../Anime_Services/Services/catalog';
 import { animeCast, discover, type DiscoverQuery } from '../../Anime_Services/Services/discover';
 
 const log = logger('companion');
@@ -283,8 +285,89 @@ function fallbackText(req: CompanionRequest, en: string, ar: string): CompanionR
 
 // ── Without a language model: answer from the catalogue ──────────────
 
+// What the message asks for, read without a language model: "like X" / "زي X",
+// a studio, genres, movie or series, or else a title or story words.
+const GENRES: [string, RegExp, string[]][] = [
+  ['action', /\baction\b/, ['اكشن']],
+  ['adventure', /\badventure/, ['مغامره', 'مغامرات']],
+  ['comedy', /\bcomed|\bfunny\b/, ['كوميدي', 'كوميديا', 'مضحك', 'مضحكه']],
+  ['drama', /\bdrama/, ['دراما']],
+  ['fantasy', /\bfantasy/, ['فانتازيا', 'فانتازي']],
+  ['horror', /\bhorror|\bscary\b/, ['رعب', 'مرعب']],
+  ['mystery', /\bmystery|\bdetective/, ['غموض', 'بوليسي']],
+  ['romance', /\bromance|\bromantic|\blove stor/, ['رومانسي', 'رومانسيه', 'رومانس', 'حب']],
+  ['sci-fi', /sci-?fi|science fiction/, ['خيال علمي']],
+  ['slice-of-life', /slice of life/, ['حياه يوميه', 'يوميات']],
+  ['sports', /\bsports?\b|\bfootball|\bsoccer|\bbasketball/, ['رياضه', 'رياضي', 'كوره', 'كره قدم']],
+  ['supernatural', /supernatural/, ['خارق', 'خوارق']],
+  ['thriller', /thriller/, ['اثاره']],
+  ['mecha', /\bmecha\b|\brobots?\b/, ['ميكا', 'روبوت', 'روبوتات']],
+  ['psychological', /psychological/, ['نفسي']],
+  ['music', /\bmusic/, ['موسيقي', 'موسيقى']],
+];
+const FILLER_EN =
+  /\b(please|pls|can|could|you|i|i'm|me|my|want|wanna|would|like|to|watch|see|recommend|recommendation|suggest|give|show me|find|some|any|a|an|the|good|best|great|top|anime|animes|shows?|series|movies?|films?|something|what|should|for|of|with|about|is|are)\b/g;
+const FILLER_AR = new Set(
+  'رشحلي رشح رشحي اقترح اقترحلي اقترحي عايز عاوز عايزه عاوزه ابغي اريد انمي الانمي انميات حاجه حاجات حلو حلوه احسن افضل اتفرج اشوف علي على لي ليا من فضلك لو سمحت ممكن شوفلي في فيه نوع زي مثل شبه يشبه افلام فيلم فلم الافلام مسلسل مسلسلات ايه اي يا ماوي'.split(' '),
+);
+const LIKE_EN = /(?:\blike\b|similar to|such as)\s+(.+?)[\s?.!]*$/i;
+const LIKE_AR = /(?:^|\s)(?:زي|مثل|شبه|يشبه|بيشبه)\s+(.+?)[\s؟?.!]*$/;
+const STUDIO_RX = /(?:\bstudio\b|استوديو|ستوديو)\s+(.+?)[\s؟?.!]*$/i;
+
+function readRequest(message: string) {
+  const folded = foldArabic(message);
+  const words = folded.split(/\s+/);
+  const hasArWord = (list: string[]) => list.some((w) => (w.includes(' ') ? ` ${folded} `.includes(` ${w} `) : words.some((t) => t === w || t === `ال${w}` || t === `و${w}`)));
+  const genres = GENRES.filter(([, en, ar]) => en.test(folded) || hasArWord(ar)).map(([slug]) => slug);
+  const kind: TitleKind | undefined = /\b(movies?|films?)\b/.test(folded) || hasArWord(['فيلم', 'فلم', 'افلام'])
+    ? 'movie'
+    : /\b(series|tv shows?)\b/.test(folded) || hasArWord(['مسلسل', 'مسلسلات'])
+      ? 'series'
+      : undefined;
+  const like = (LIKE_EN.exec(message) ?? LIKE_AR.exec(foldArabic(message)))?.[1]?.trim();
+  const studio = STUDIO_RX.exec(message)?.[1]?.trim();
+  // What is left once request words, genres and kinds are taken out: a title, maybe.
+  let rest = folded.replace(FILLER_EN, ' ');
+  for (const [, en, ar] of GENRES) {
+    rest = rest.replace(new RegExp(en.source, 'g'), ' ');
+    for (const w of ar) rest = ` ${rest} `.replaceAll(` ${w} `, ' ').replaceAll(` ال${w} `, ' ');
+  }
+  rest = rest
+    .split(/\s+/)
+    .filter((w) => w && !FILLER_AR.has(w))
+    .join(' ')
+    .replace(/^[\s?؟.!,،]+|[\s?؟.!,،]+$/g, '');
+  return { genres, kind, like, studio, rest };
+}
+
+/** Same franchise ("Attack on Titan Season 2" for "Attack on Titan"). */
+const franchiseKey = (title: string) => normalizeTitle(title).split(' ').filter(Boolean).slice(0, 2).join(' ');
+
+async function similarTo(seedId: string, kind: TitleKind | undefined, base: Omit<DiscoverQuery, 'sort'>, apiBase: string) {
+  const seed = await Anime.findById(seedId, { title: 1, tags: 1 }).lean();
+  const genreIds = (await AnimeGenre.find({ anime_id: seedId }, { genre_id: 1 }).lean()).map((g) => g.genre_id);
+  const all = (await Genre.find({ _id: { $in: genreIds } }, { slug: 1 }).lean()).map((g) => g.slug);
+  const slugs = all.slice(0, 2);
+  const key = franchiseKey(seed?.title ?? '');
+  const tries: DiscoverQuery[] = [
+    { ...base, kind, genres: slugs, themes: (seed?.tags ?? []).slice(0, 1), sort: 'popular', limit: 24 },
+    { ...base, kind, genres: slugs, sort: 'popular', limit: 24 },
+    ...all.map((g): DiscoverQuery => ({ ...base, kind, genres: [g], sort: 'popular', limit: 24 })),
+  ];
+  let best: Card[] = [];
+  for (const q of tries) {
+    if (!q.genres?.length) continue;
+    const items = (await discover(q, apiBase)).items.filter((i) => i.id !== seedId && (!key || franchiseKey(i.title) !== key));
+    if (items.length >= 3) return items.slice(0, 6);
+    if (items.length > best.length) best = items;
+  }
+  return best.slice(0, 6);
+}
+
 const T = {
   found: { en: (n: number) => `Here ${n === 1 ? 'is what I found' : `are ${n} titles I found`} on Mangawy:`, ar: (n: number) => (n === 1 ? 'لقيتلك ده على مانجاوي:' : `لقيتلك ${n} عناوين على مانجاوي:`) },
+  like: { en: (t: string) => `If you liked ${t}, try these:`, ar: (t: string) => `لو عجبك ${t}، جرّب دول:` },
+  popular: { en: 'Here are some of the most popular titles on Mangawy:', ar: 'دي من أشهر العناوين على مانجاوي:' },
   none: { en: "I couldn't find that in Mangawy's catalogue yet. Try a title, a character, a studio or a few words about the story.", ar: 'ملقتش ده في كتالوج مانجاوي لسه. جرّب اسم أنمي أو شخصية أو استوديو أو كلمتين عن القصة.' },
   suggestions: {
     en: ['Recommend an action series', 'Movies like Your Name', 'Anime by studio MAPPA'],
@@ -293,15 +376,14 @@ const T = {
 };
 
 async function catalogueReply(req: CompanionRequest, apiBase: string): Promise<CompanionReply> {
-  const ar = req.locale === 'ar';
-  const base = { sort: 'relevance' as const, page: 1, limit: 6, lang: req.locale };
   const message = req.message.trim().slice(0, 200);
-  // Title first, then the story text (English synopses), then popular titles of a genre word.
-  let r = await discover({ ...base, q: message }, apiBase);
-  if (!r.total && message.length >= 3) r = await discover({ ...base, description: message }, apiBase);
-  const items = r.items.slice(0, 6);
-  return {
-    text: items.length ? (ar ? T.found.ar(items.length) : T.found.en(items.length)) : ar ? T.none.ar : T.none.en,
+  // Answer in the language of the message (the app may be set to English while the user writes Arabic).
+  const arabicText = /[\u0600-\u06FF]/.test(message);
+  const ar = req.locale === 'ar' || arabicText;
+  const base = { page: 1, limit: 6, lang: req.locale };
+  const want = readRequest(message);
+  const reply = (items: Card[], text: string): CompanionReply => ({
+    text,
     emotion: items.length ? 'happy' : 'thinking',
     anime: items.map((i) => i.id),
     titles: items,
@@ -309,7 +391,38 @@ async function catalogueReply(req: CompanionRequest, apiBase: string): Promise<C
     episodes: [],
     suggestions: ar ? T.suggestions.ar : T.suggestions.en,
     engine: 'catalogue',
-  };
+  });
+  const found = (items: Card[]) => reply(items, items.length ? (ar ? T.found.ar(items.length) : T.found.en(items.length)) : ar ? T.none.ar : T.none.en);
+
+  if (want.like) {
+    const [seed] = (await discover({ ...base, q: want.like, sort: 'popular', limit: 1 }, apiBase)).items;
+    if (seed) {
+      const items = await similarTo(seed.id, want.kind, base, apiBase);
+      if (items.length) return reply(items, ar ? T.like.ar(seed.title) : T.like.en(seed.title));
+    }
+  }
+  if (want.studio) {
+    const r = await discover({ ...base, studio: want.studio, kind: want.kind, sort: 'popular' }, apiBase);
+    if (r.items.length) return found(r.items);
+  }
+  if (want.rest.length >= 2) {
+    const r = await discover({ ...base, q: want.rest, kind: want.kind, genres: want.genres.length ? want.genres : undefined, sort: 'relevance' }, apiBase);
+    if (r.items.length) return found(r.items);
+  }
+  if (want.genres.length || want.kind) {
+    const r = await discover({ ...base, kind: want.kind, genres: want.genres.slice(0, 2), sort: 'popular' }, apiBase);
+    if (r.items.length) return found(r.items);
+  }
+  // Story words ("a boy who wants to become a pirate king"); synopses are in English.
+  if (message.length >= 3 && !arabicText) {
+    const r = await discover({ ...base, description: message, sort: 'relevance' }, apiBase);
+    if (r.items.length) return found(r.items);
+  }
+  if (!want.rest && !want.like && !want.studio) {
+    const r = await discover({ ...base, sort: 'popular' }, apiBase);
+    return reply(r.items, ar ? T.popular.ar : T.popular.en);
+  }
+  return found([]);
 }
 
 export async function companionReply(req: CompanionRequest, apiBase: string): Promise<CompanionReply> {

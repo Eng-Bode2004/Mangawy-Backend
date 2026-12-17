@@ -40,4 +40,5 @@ tmp/
 # Test leftovers and crash dumps
 .test-uploads-src/
 hs_err_pid*.log
+replay_pid*.log
 *.mdmp

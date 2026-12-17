@@ -3,6 +3,7 @@ import { notFound } from '../../../common/errors';
 import { TtlCache } from '../../../common/resilience';
 import { publicMediaUrl } from '../../Media_Services/Services/storage';
 import { ContentProvider, StreamingAsset } from '../../Content_Access_Services/Models';
+import { arabicTitleOf } from './arabicTitles';
 import { Anime, AnimeEpisode, AnimeEpisodeTranslation, AnimeGenre, AnimeSeason, AnimeTranslation, Genre, type IAnime } from '../Models';
 
 /** How the website and app list titles: films, shows, and the rest (music videos). */
@@ -109,7 +110,14 @@ export async function searchAnime(q: CatalogQuery, apiBase: string) {
   if (q.q) {
     const rx = new RegExp(escape(q.q.trim()), 'i');
     const viaTranslation = await AnimeTranslation.find({ title: rx }, { anime_id: 1 }).limit(500).lean();
-    and.push({ $or: [{ title: rx }, { original_title: rx }, { _id: { $in: viaTranslation.map((t) => t.anime_id) } }] });
+    const or: Record<string, unknown>[] = [{ title: rx }, { original_title: rx }, { alternative_titles: rx }, { _id: { $in: viaTranslation.map((t) => t.anime_id) } }];
+    // Arabic names people use ("هجوم العمالقة") for titles AniList only has in Latin script.
+    const known = arabicTitleOf(q.q);
+    if (known) {
+      const krx = new RegExp(escape(known), 'i');
+      or.push({ title: krx }, { original_title: krx }, { alternative_titles: krx });
+    }
+    and.push({ $or: or });
   }
   if (q.genre) {
     const g = await Genre.findOne({ slug: q.genre.toLowerCase() }).lean();

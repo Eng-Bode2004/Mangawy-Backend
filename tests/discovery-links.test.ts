@@ -440,6 +440,36 @@ describe('Mawy', () => {
     expect(none.body).toMatchObject({ titles: [], emotion: 'thinking' });
     expect((await api('POST', '/ai/companion/reply', { message: '' }, '')).status).toBe(400);
   });
+
+  test('reads "like X", genres, movie or series, and Arabic names', async () => {
+    const like = await api('POST', '/ai/companion/reply', { message: 'recommend a movie like Frieren', locale: 'en' }, '');
+    expect(like.body.text).toBe("If you liked Frieren: Beyond Journey's End, try these:");
+    expect(like.body.titles.map((t: Json) => t.title)).toEqual(['Suzume']);
+
+    // Arabic message on an English app: Arabic name, Arabic answer.
+    const ar = await api('POST', '/ai/companion/reply', { message: 'رشحلي حاجة زي ون بيس', locale: 'en' }, '');
+    expect(ar.body.text).toBe('لو عجبك One Piece، جرّب دول:');
+    expect(ar.body.titles.length).toBeGreaterThan(0);
+    expect(ar.body.titles.map((t: Json) => t.title)).not.toContain('One Piece');
+
+    const action = await api('POST', '/ai/companion/reply', { message: 'رشحلي انمي اكشن', locale: 'ar' }, '');
+    expect(action.body.titles.length).toBeGreaterThan(0);
+    expect(action.body.titles.map((t: Json) => t.title)).toContain('One Piece');
+    expect(action.body.titles.every((t: Json) => t.genres.some((g: Json) => g.slug === 'action'))).toBe(true);
+
+    const movies = await api('POST', '/ai/companion/reply', { message: 'any good movies?', locale: 'en' }, '');
+    expect(movies.body.titles.map((t: Json) => t.kind)).toEqual(['movie']);
+
+    const anything = await api('POST', '/ai/companion/reply', { message: 'what should I watch?', locale: 'en' }, '');
+    expect(anything.body.titles.length).toBeGreaterThan(0);
+  });
+
+  test('search understands the Arabic names of well-known titles', async () => {
+    const d = await api('GET', `/catalog/discover?q=${encodeURIComponent('ون بيس')}`, undefined, '');
+    expect(d.body.items.map((i: Json) => i.title)).toEqual(['One Piece']);
+    const c = await api('GET', `/catalog/anime?q=${encodeURIComponent('ون بيس')}`, undefined, '');
+    expect(c.body.items.map((i: Json) => i.title)).toEqual(['One Piece']);
+  });
 });
 
 // ── Object storage ─────────────────────────────────────────────────────
