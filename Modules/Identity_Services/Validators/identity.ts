@@ -44,6 +44,11 @@ export const sendCodeBody = z.object({ email, purpose: codePurpose });
 export const verifyCodeBody = z.object({ email, purpose: codePurpose, code: z.string().trim().regex(/^\d{4,8}$/, 'Enter the code from the email.') });
 export const resetBody = z.object({ token: z.string().min(10), password });
 
+/** Admin IP allow-list: the whole list, replaced at once (empty = any IP). */
+export const ipAllowlistBody = z.object({
+  ips: z.array(z.object({ value: z.string().trim().min(1).max(64), label: z.string().trim().max(80).nullish() })).max(100),
+});
+
 // ── Me ──────────────────────────────────────────────────────────────────
 
 export const updateAccountBody = z.object({ username });

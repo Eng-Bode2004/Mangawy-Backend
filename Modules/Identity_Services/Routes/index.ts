@@ -4,7 +4,7 @@ import { createAdminAuthController } from '../Controllers/adminAuthController';
 import { adminController } from '../Controllers/adminController';
 import { createMeController, publicController } from '../Controllers/meController';
 import { authenticate } from '../Middleware/authenticate';
-import { authorize, requireAdminSession } from '../Middleware/authorize';
+import { authorize, requireAdminSession, requireAllowedAdminIp } from '../Middleware/authorize';
 import { byIpAndEmail, rateLimit } from '../Middleware/rateLimit';
 import { validate } from '../Middleware/validate';
 import type { IdentityDeps } from '../Services/auth';
@@ -70,6 +70,7 @@ function adminAuthRoutes(deps: IdentityDeps) {
   const r = Router();
   const limit = rateLimit({ name: 'admin-signin', windowMs: 15 * MIN, max: 15, keyBy: byIpAndEmail });
   const codeLimit = rateLimit({ name: 'admin-code', windowMs: 15 * MIN, max: 20 });
+  r.use(requireAllowedAdminIp);
   r.post('/login', limit, validate({ body: v.adminLoginBody }), c.login);
   r.post('/verify-code', codeLimit, validate({ body: v.adminCodeBody }), c.verifyCode);
   r.post('/verify-2fa', codeLimit, validate({ body: v.adminCodeBody }), c.verifyTwoFactor);
@@ -100,6 +101,10 @@ function adminRoutes() {
   r.patch('/roles/:id', authorize('roles:manage'), validate({ params: v.idParams, body: v.updateRoleBody }), c.updateRole);
   r.delete('/roles/:id', authorize('roles:manage'), validate({ params: v.idParams }), c.deleteRole);
   r.get('/permissions', authorize('roles:read'), c.permissions);
+
+  // Admin IP allow-list (empty = any IP). Only full admins may change it.
+  r.get('/security/ip-allowlist', c.ipAllowlist);
+  r.put('/security/ip-allowlist', authorize('roles:manage'), validate({ body: v.ipAllowlistBody }), c.setIpAllowlist);
   return r;
 }
 

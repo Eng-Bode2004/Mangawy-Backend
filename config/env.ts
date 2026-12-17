@@ -60,6 +60,8 @@ export const env = {
   corsOrigins: list(process.env.CORS_ORIGINS ?? 'http://localhost:5181,http://localhost:4173,http://localhost:5190'),
   /** Trust X-Forwarded-For from this many proxies (for client IPs in sessions). */
   trustProxy: Number(process.env.TRUST_PROXY ?? 0),
+  /** Recovery switch: true turns the admin IP allow-list off (if you locked yourself out). */
+  adminIpAllowlistOff: process.env.ADMIN_IP_ALLOWLIST_OFF === 'true',
 
   jwtSecret: required('JWT_SECRET', 'dev-only-jwt-secret-change-me-0123456789abcdef'),
   accessTokenTtlSeconds: Number(process.env.ACCESS_TOKEN_TTL_SECONDS ?? 15 * 60),

@@ -4,6 +4,8 @@ import * as admin from '../Services/admin';
 import { listAudit, audit } from '../Services/audit';
 import { overviewStats, systemHealth, userSessions } from '../Services/adminStats';
 import * as rbac from '../Services/rbac';
+import * as ipAllowlist from '../Services/adminIpAllowlist';
+import { env } from '../../../config/env';
 import { permissionDto, roleDto } from '../Services/serializers';
 import { auth, loadAccess } from '../Middleware/authenticate';
 import type * as v from '../Validators/identity';
@@ -13,6 +15,17 @@ async function actorOf(req: Request): Promise<admin.Actor> {
 }
 
 export const adminController = {
+  async ipAllowlist(req: Request, res: Response) {
+    res.json({ items: await ipAllowlist.listRules(), yourIp: ipAllowlist.clientIp(req), switchedOff: env.adminIpAllowlistOff });
+  },
+
+  async setIpAllowlist(req: Request, res: Response) {
+    const { ips } = req.body as z.infer<typeof v.ipAllowlistBody>;
+    const items = await ipAllowlist.replaceRules(ips, ipAllowlist.clientIp(req), auth(req).userId);
+    await audit(req, { action: 'admin.ip_allowlist', details: { ips: items.map((i) => i.value) } });
+    res.json({ items, yourIp: ipAllowlist.clientIp(req), switchedOff: env.adminIpAllowlistOff });
+  },
+
   async listUsers(req: Request, res: Response) {
     res.json(await admin.listUsers(res.locals.query as z.infer<typeof v.listUsersQuery>));
   },
