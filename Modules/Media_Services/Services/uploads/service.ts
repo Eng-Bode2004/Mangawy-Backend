@@ -24,7 +24,7 @@ import { ContentAccessRule, ContentLicense, ContentProvider, StreamingAsset, Sub
 import { MediaAsset, StorageProvider, VideoUpload, type IVideoUpload, type UploadMatch, type UploadStatus } from '../../Models';
 import { ingestEpisodeVideo, ingestSubtitle } from '../ingest';
 import { convertSubtitleToVtt, extractThumbnail, probeDetailed, type Rung } from '../packager';
-import { localPath, localStorageProvider, mediaRoot } from '../storage';
+import { localPath, mediaRoot, moveToStorage, storageForNewMedia } from '../storage';
 import { matchUploadPath, parseSubtitleName, SUBTITLE_EXTENSIONS, VIDEO_EXTENSIONS } from './matcher';
 
 const log = logger('uploads');
@@ -119,6 +119,10 @@ export interface CreateUploadInput {
   lastModified?: number;
   mimeType?: string;
   batchId?: string;
+  /** Upload straight to this episode (from the admin Anime page): no file-name matching. */
+  episodeId?: string;
+  /** With episodeId: replace a video the episode already has. */
+  replaceExisting?: boolean;
 }
 
 /** Starts an upload, or returns the unfinished one for the same file so the browser can resume it. */
@@ -127,7 +131,9 @@ export async function createUpload(input: CreateUploadInput, userId: string) {
   if (!VIDEO_EXTENSIONS.includes(ext)) throw new AppError('VALIDATION_FAILED', `.${ext || '?'} is not a video file Mangawy accepts (${VIDEO_EXTENSIONS.join(', ')}).`, { field: 'fileName' });
   if (input.sizeBytes > env.uploads.maxFileBytes) throw new AppError('VALIDATION_FAILED', `The file is larger than the ${Math.round(env.uploads.maxFileBytes / 1024 ** 3)} GB limit.`, { field: 'sizeBytes' });
   const relativePath = (input.relativePath || input.fileName).replace(/\\/g, '/').slice(0, 1024);
-  const fingerprint = createHash('sha256').update(`${relativePath}\0${input.sizeBytes}\0${input.lastModified ?? ''}`).digest('hex');
+  const target = input.episodeId ? await AnimeEpisode.findById(input.episodeId).lean() : null;
+  if (input.episodeId && !target) throw notFound('Episode');
+  const fingerprint = createHash('sha256').update(`${relativePath}\0${input.sizeBytes}\0${input.lastModified ?? ''}\0${input.episodeId ?? ''}`).digest('hex');
   const existing = await VideoUpload.findOne({ uploaded_by: userId, fingerprint, status: { $in: ['UPLOADING', 'FAILED'] }, stages_done: { $size: 0 } }).sort({ created_at: -1 });
   if (existing && existing.status === 'UPLOADING') {
     existing.last_activity_at = new Date();
@@ -135,7 +141,22 @@ export async function createUpload(input: CreateUploadInput, userId: string) {
     return { upload: (await withTitles([existing.toObject()]))[0]!, resumed: true };
   }
   const chunk = env.uploads.chunkBytes;
-  const match = await matchUploadPath(relativePath);
+  let match = await matchUploadPath(relativePath);
+  if (target) {
+    const season = await AnimeSeason.findById(target.anime_season_id, { season_number: 1 }).lean();
+    match = {
+      ...match,
+      status: 'MANUAL',
+      confidence: 1,
+      anime_id: target.anime_id,
+      episode_id: target._id,
+      season_number: season?.season_number ?? 1,
+      episode_number: target.episode_number,
+      reasons: [],
+      matched_at: new Date(),
+      matched_by: userId,
+    } as UploadMatch;
+  }
   const upload = await VideoUpload.create({
     batch_id: input.batchId ?? crypto.randomUUID(),
     original_filename: input.fileName.slice(0, 255),
@@ -146,6 +167,7 @@ export async function createUpload(input: CreateUploadInput, userId: string) {
     chunk_size: chunk,
     total_chunks: Math.ceil(input.sizeBytes / chunk),
     match,
+    replace_existing: !!input.replaceExisting,
     uploaded_by: userId,
   });
   await mkdir(path.join(mediaRoot(), TEMP_DIR), { recursive: true });
@@ -583,7 +605,7 @@ async function processUpload(ctx: JobContext<{ uploadId: string }>) {
   const file = tempFile(u._id);
   if (!(await stat(file).catch(() => null))) throw new NonRetryableJobError('The uploaded file is no longer on the server; upload it again.');
   const provider = await uploadsProvider();
-  const storage = await localStorageProvider();
+  const storage = await storageForNewMedia();
   const done = new Set(u.stages_done);
   const stages = ['thumbnail', 'package', 'subtitles', 'publish'] as const;
   const mark = async (stage: string, extra: Record<string, unknown> = {}) => {
@@ -611,6 +633,7 @@ async function processUpload(ctx: JobContext<{ uploadId: string }>) {
           await extractThumbnail(file, localPath(key), 0);
         }
         const bytes = (await stat(localPath(key))).size;
+        await moveToStorage(storage, key, { visibility: 'PUBLIC' });
         const asset = await MediaAsset.findOneAndUpdate(
           { storage_key: key },
           {

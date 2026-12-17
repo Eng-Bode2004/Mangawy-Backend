@@ -1,9 +1,10 @@
 // Catalogue administration: create/edit/publish titles, seasons and episodes.
 import { AppError, notFound } from '../../../common/errors';
 import { invalidateCatalogCache } from '../../Content_Access_Services/Services/engine';
-import { StreamingAsset, Subtitle } from '../../Content_Access_Services/Models';
+import { ContentProvider, StreamingAsset, Subtitle } from '../../Content_Access_Services/Models';
+import { publicMediaUrl } from '../../Media_Services/Services/storage';
 import { Anime, AnimeEpisode, AnimeEpisodeTranslation, AnimeGenre, AnimeSeason, AnimeTranslation, Genre, type IAnime, type IAnimeEpisode } from '../Models';
-import { invalidateGenreCache } from './catalog';
+import { invalidateGenreCache, kindFilter, kindOf, SERIES_FORMATS, type TitleKind } from './catalog';
 
 const slugify = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 
@@ -51,7 +52,7 @@ export async function updateAnime(id: string, input: AnimeInput) {
   return { before, after: await adminAnime(anime._id) };
 }
 
-export async function adminAnime(id: string) {
+export async function adminAnime(id: string, apiBase = '') {
   const anime = await Anime.findById(id).lean();
   if (!anime) throw notFound('Anime');
   const [seasons, episodes, translations, genreLinks] = await Promise.all([
@@ -61,39 +62,159 @@ export async function adminAnime(id: string) {
     AnimeGenre.find({ anime_id: id }).lean(),
   ]);
   const genres = await Genre.find({ _id: { $in: genreLinks.map((g) => g.genre_id) } }, { name: 1 }).lean();
-  const assets = await StreamingAsset.find({ episode_id: { $in: episodes.map((e) => e._id) } }, { episode_id: 1, is_active: 1, protocol: 1, availability: 1, provider_id: 1 }).lean();
+  const assets = await StreamingAsset.find({ episode_id: { $in: episodes.map((e) => e._id) } }, { episode_id: 1, is_active: 1, protocol: 1, availability: 1, provider_id: 1, external_asset_reference: 1, created_at: 1 }).lean();
   const subs = await Subtitle.find({ episode_id: { $in: episodes.map((e) => e._id) } }, { episode_id: 1, language_code: 1 }).lean();
+  const providers = new Map((await ContentProvider.find({ _id: { $in: [...new Set(assets.map((a) => a.provider_id))] } }, { name: 1, adapter: 1, is_active: 1, configuration: 1 }).lean()).map((p) => [p._id, p]));
+  const { episodeVideoStates } = await import('../../Media_Services/Services/uploads/service');
+  const { animeCast } = await import('./discover');
+  const [states, cast, anilist, cover, banner] = await Promise.all([
+    episodeVideoStates(id),
+    animeCast(id),
+    aniListIdOf(id),
+    publicMediaUrl(anime.cover_media_id, apiBase),
+    publicMediaUrl(anime.banner_media_id, apiBase),
+  ]);
+  const state = new Map(states.episodes.map((e) => [e.id, e]));
+  const linkUrl = (a: (typeof assets)[number]) => {
+    const p = providers.get(a.provider_id);
+    if (p?.adapter !== 'LICENSED_ORIGIN' || !a.external_asset_reference) return null;
+    try {
+      return new URL(a.external_asset_reference, p.configuration?.origin_base_url ?? undefined).toString();
+    } catch {
+      return null;
+    }
+  };
   return {
     anime,
+    kind: kindOf(anime.format),
+    coverUrl: cover,
+    bannerUrl: banner,
+    anilistId: anilist,
     genres: genres.map((g) => g.name),
     translations,
+    cast,
     seasons: seasons.map((s) => ({
       ...s,
       episodes: episodes
         .filter((e) => e.anime_season_id === s._id)
         .map((e) => ({
           ...e,
-          assets: assets.filter((a) => a.episode_id === e._id),
+          videoState: state.get(e._id)?.state ?? 'MISSING_VIDEO',
+          uploadId: state.get(e._id)?.uploadId ?? null,
+          uploadError: state.get(e._id)?.uploadError ?? null,
+          assets: assets
+            .filter((a) => a.episode_id === e._id)
+            .map((a) => ({
+              ...a,
+              source: providers.get(a.provider_id)?.adapter === 'LICENSED_ORIGIN' ? 'LINK' : 'UPLOAD',
+              providerName: providers.get(a.provider_id)?.name ?? null,
+              providerActive: providers.get(a.provider_id)?.is_active ?? false,
+              url: linkUrl(a),
+            })),
           subtitles: subs.filter((x) => x.episode_id === e._id).map((x) => x.language_code),
         })),
     })),
   };
 }
 
-export async function listAdminAnime(q: { q?: string; page: number; limit: number }) {
-  const filter: Record<string, unknown> = {};
-  if (q.q) filter.title = new RegExp(q.q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-  const [total, rows] = await Promise.all([Anime.countDocuments(filter), Anime.find(filter).sort({ updated_at: -1 }).skip((q.page - 1) * q.limit).limit(q.limit).lean()]);
+async function aniListIdOf(animeId: string) {
+  const { ExternalContentId } = await import('../../Integrations_Services/Models');
+  const { aniListSourceId } = await import('../../Integrations_Services/Services/anilist');
+  const m = await ExternalContentId.findOne({ source_id: await aniListSourceId(), content_type: 'ANIME', internal_content_id: animeId }, { external_id: 1 }).lean();
+  return m ? Number(m.external_id) : null;
+}
+
+export interface AdminAnimeQuery {
+  q?: string;
+  kind?: TitleKind;
+  format?: IAnime['format'];
+  status?: IAnime['status'];
+  year?: number;
+  /** none: no playable episode yet; some: at least one; complete: every episode. */
+  video?: 'none' | 'some' | 'complete';
+  published?: boolean;
+  sort: 'popular' | 'updated' | 'title' | 'newest' | 'year';
+  page: number;
+  limit: number;
+}
+
+const ADMIN_SORTS: Record<AdminAnimeQuery['sort'], Record<string, 1 | -1>> = {
+  popular: { popularity_score: -1, _id: 1 },
+  updated: { updated_at: -1, _id: 1 },
+  title: { title: 1, _id: 1 },
+  newest: { created_at: -1, _id: 1 },
+  year: { season_year: -1, popularity_score: -1, _id: 1 },
+};
+
+export async function listAdminAnime(q: AdminAnimeQuery, apiBase = '') {
+  const filter: Record<string, unknown> = { ...(q.kind ? kindFilter(q.kind) : {}) };
+  if (q.format) filter.format = q.format;
+  if (q.status) filter.status = q.status;
+  if (q.year) filter.season_year = q.year;
+  if (q.published !== undefined) filter.is_published = q.published;
+  if (q.q) {
+    const rx = new RegExp(q.q.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+    filter.$or = [{ title: rx }, { original_title: rx }, { alternative_titles: rx }];
+  }
+  const { readyEpisodeIds } = await import('../../Integrations_Services/Services/catalogSync');
+  const ready = [...(await readyEpisodeIds())];
+  // Per-title counts of playable episodes (few titles have video, so this stays small).
+  const readyByAnime = new Map(
+    (await AnimeEpisode.aggregate<{ _id: string; n: number }>([{ $match: { _id: { $in: ready } } }, { $group: { _id: '$anime_id', n: { $sum: 1 } } }])).map((x) => [x._id, x.n]),
+  );
+  if (q.video) {
+    const withVideo = [...readyByAnime.keys()];
+    if (q.video === 'none') filter._id = { $nin: withVideo };
+    else {
+      const totals = await AnimeEpisode.aggregate<{ _id: string; n: number }>([{ $match: { anime_id: { $in: withVideo } } }, { $group: { _id: '$anime_id', n: { $sum: 1 } } }]);
+      const complete = totals.filter((t) => (readyByAnime.get(t._id) ?? 0) >= t.n).map((t) => t._id);
+      filter._id = { $in: q.video === 'complete' ? complete : withVideo };
+    }
+  }
+  const [total, rows, kinds] = await Promise.all([
+    Anime.countDocuments(filter),
+    Anime.find(filter).sort(ADMIN_SORTS[q.sort]).skip((q.page - 1) * q.limit).limit(q.limit).lean(),
+    Anime.aggregate<{ _id: string; n: number }>([{ $group: { _id: '$format', n: { $sum: 1 } } }]),
+  ]);
   const counts = await AnimeEpisode.aggregate<{ _id: string; total: number; published: number }>([
     { $match: { anime_id: { $in: rows.map((r) => r._id) } } },
     { $group: { _id: '$anime_id', total: { $sum: 1 }, published: { $sum: { $cond: ['$is_published', 1, 0] } } } },
   ]);
   const c = new Map(counts.map((x) => [x._id, x]));
+  const covers = await Promise.all(rows.map((r) => publicMediaUrl(r.cover_media_id, apiBase)));
+  const byFormat = Object.fromEntries(kinds.map((k) => [k._id, k.n])) as Record<string, number>;
+  const sum = (fs: string[]) => fs.reduce((n, f) => n + (byFormat[f] ?? 0), 0);
   return {
-    items: rows.map((r) => ({ id: r._id, title: r.title, format: r.format, status: r.status, seasonYear: r.season_year, isPublished: r.is_published, episodes: c.get(r._id)?.total ?? 0, publishedEpisodes: c.get(r._id)?.published ?? 0, updatedAt: r.updated_at })),
+    items: rows.map((r, i) => ({
+      id: r._id,
+      title: r.title,
+      originalTitle: r.original_title,
+      format: r.format,
+      kind: kindOf(r.format),
+      status: r.status,
+      seasonYear: r.season_year,
+      studios: r.studios ?? [],
+      averageScore: r.average_score,
+      coverUrl: covers[i] ?? null,
+      isPublished: r.is_published,
+      episodes: c.get(r._id)?.total ?? 0,
+      publishedEpisodes: c.get(r._id)?.published ?? 0,
+      episodesWithVideo: readyByAnime.get(r._id) ?? 0,
+      enriched: !!r.enriched_at,
+      updatedAt: r.updated_at,
+    })),
     page: q.page,
     limit: q.limit,
     total,
+    pages: Math.ceil(total / q.limit),
+    counts: {
+      all: Object.values(byFormat).reduce((a, b) => a + b, 0),
+      movie: byFormat.MOVIE ?? 0,
+      series: sum(SERIES_FORMATS),
+      other: sum(Object.keys(byFormat).filter((f) => f !== 'MOVIE' && !SERIES_FORMATS.includes(f as IAnime['format']))),
+      withVideo: readyByAnime.size,
+      episodesWithVideo: ready.length,
+    },
   };
 }
 

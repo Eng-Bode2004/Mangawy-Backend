@@ -1,5 +1,6 @@
 // Wires the catalogue, media, content access, progress, subscription,
 // integrations and audit modules into the API.
+import { aiRouter } from './AI_Services/Routes';
 import { mkdir } from 'node:fs/promises';
 import { Router } from 'express';
 import { env } from '../config/env';
@@ -76,6 +77,7 @@ export function startBackgroundJobs(opts: { schedule?: boolean } = {}) {
 export function streamingRouter() {
   const r = Router();
   r.use('/catalog', catalogRouter());
+  r.use('/ai', aiRouter());
   r.use('/stream', streamRouter());
   r.use('/progress', progressRouter());
   r.use('/admin/catalog', adminCatalogRouter());

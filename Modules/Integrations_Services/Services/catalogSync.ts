@@ -30,10 +30,11 @@ import {
   type DiscoveryKind,
   type PageFilter,
 } from './anilist';
+import { enrichCatalogue, type EnrichPayload } from './enrich';
 
 const log = logger('catalog-sync');
 
-export const CATALOG_JOB_TYPES = ['catalog.discover', 'catalog.crawl', 'catalog.refresh', 'catalog.airing', 'catalog.audit'] as const;
+export const CATALOG_JOB_TYPES = ['catalog.discover', 'catalog.crawl', 'catalog.refresh', 'catalog.airing', 'catalog.enrich', 'catalog.audit'] as const;
 
 type Tally = {
   discovered: number;
@@ -397,6 +398,7 @@ const SYNC_TYPE: Record<string, string> = {
   upcoming: 'ANILIST_DISCOVER_UPCOMING',
   refresh: 'ANILIST_REFRESH',
   crawl: 'ANILIST_FULL_CRAWL',
+  enrich: 'ANILIST_ENRICH',
 };
 
 const SCHEDULE: { name: string; everyMs: number; description: string; job: () => [string, Record<string, unknown>] }[] = [
@@ -406,6 +408,7 @@ const SCHEDULE: { name: string; everyMs: number; description: string; job: () =>
   { name: 'upcoming', everyMs: 24 * HOUR, description: 'Announced titles (5 pages)', job: () => ['catalog.discover', { kind: 'UPCOMING', pages: 5 }] },
   { name: 'refresh', everyMs: 6 * HOUR, description: 'Re-sync the 1000 oldest titles', job: () => ['catalog.refresh', { limit: 1000, olderThanHours: 72 }] },
   { name: 'crawl', everyMs: 7 * 24 * HOUR, description: 'Full AniList catalogue', job: () => ['catalog.crawl', {}] },
+  { name: 'enrich', everyMs: 2 * HOUR, description: 'Characters, voice actors and themes of new titles', job: () => ['catalog.enrich', {}] },
   { name: 'audit', everyMs: HOUR, description: 'Episodes missing video, duplicate titles', job: () => ['catalog.audit', {}] },
 ];
 
@@ -414,6 +417,7 @@ export function registerCatalogJobs() {
   registerJobHandler<CrawlPayload>('catalog.crawl', { run: crawl, concurrency: 1, backoffMs: (n) => Math.min(HOUR, 60_000 * 2 ** n) });
   registerJobHandler<RefreshPayload>('catalog.refresh', { run: refresh, concurrency: 1 });
   registerJobHandler<AiringPayload>('catalog.airing', { run: airing, concurrency: 1 });
+  registerJobHandler<EnrichPayload>('catalog.enrich', { run: (ctx) => recorded('ANILIST_ENRICH', ctx, (t) => enrichCatalogue(ctx, t), emptyTally()), concurrency: 1, backoffMs: (n) => Math.min(HOUR, 60_000 * 2 ** n) });
   registerJobHandler('catalog.audit', { run: audit, concurrency: 1 });
 }
 

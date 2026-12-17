@@ -1,12 +1,13 @@
 // Where media bytes live. LOCAL = a folder on the API server (MEDIA_ROOT);
 // S3/R2/OTHER = object storage reached through a public CDN base URL.
-import { mkdir, readFile, stat } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { env } from '../../../config/env';
 import { safeFetch } from '../../../common/safeFetch';
 import { StorageProvider, type IStorageProvider } from '../Models';
 
 export const LOCAL_PROVIDER_NAME = 'Mangawy local storage';
+export const OBJECT_PROVIDER_NAME = 'Mangawy object storage';
 
 export const mediaRoot = () => path.resolve(env.streaming.mediaRoot);
 
@@ -61,7 +62,13 @@ export function remoteUrl(p: IStorageProvider, key: string): string | null {
 }
 
 /** Does the object exist (and how big is it)? */
-export async function statObject(p: IStorageProvider, key: string, signal: AbortSignal): Promise<{ exists: boolean; size: number | null }> {
+export async function statObject(p: IStorageProvider, key: string, signal: AbortSignal, visibility: Visibility = 'RESTRICTED'): Promise<{ exists: boolean; size: number | null }> {
+  if (isManagedBucket(p)) {
+    const s3 = s3Client();
+    const k = bucketKey(key, visibility);
+    if (!(await s3.exists(k))) return { exists: false, size: null };
+    return { exists: true, size: await s3.size(k).catch(() => null) };
+  }
   if (p.provider_type === 'LOCAL') {
     try {
       const s = await stat(localPath(key));
@@ -82,7 +89,8 @@ export async function statObject(p: IStorageProvider, key: string, signal: Abort
 }
 
 /** The first `maxBytes` of an object (manifests, MP4 headers). */
-export async function readObject(p: IStorageProvider, key: string, signal: AbortSignal, maxBytes = 2 * 1024 * 1024): Promise<Uint8Array> {
+export async function readObject(p: IStorageProvider, key: string, signal: AbortSignal, maxBytes = 2 * 1024 * 1024, visibility: Visibility = 'RESTRICTED'): Promise<Uint8Array> {
+  if (isManagedBucket(p)) return new Uint8Array(await s3Client().file(bucketKey(key, visibility)).slice(0, maxBytes).arrayBuffer());
   if (p.provider_type === 'LOCAL') {
     const buf = await readFile(localPath(key));
     return buf.subarray(0, maxBytes);
@@ -111,4 +119,150 @@ export async function storageProviderById(id: string): Promise<IStorageProvider 
   const value = await StorageProvider.findById(id).lean<IStorageProvider>();
   providerCache.set(id, { value, at: Date.now() });
   return value;
+}
+
+// ── Object storage (S3 / S3-compatible) ────────────────────────────────
+//
+// Files are made on the server (ffmpeg needs a disk), then moved to the bucket.
+// Bucket layout: media/<key> for restricted files (video, subtitles; only
+// reachable through signed playback links), public/<key> for images.
+
+type Visibility = 'PUBLIC' | 'PRIVATE' | 'RESTRICTED';
+
+export const objectStorageConfigured = () => !!(env.storage.bucket && env.storage.accessKeyId && env.storage.secretAccessKey);
+
+let client: InstanceType<typeof Bun.S3Client> | null = null;
+export function s3Client() {
+  if (!objectStorageConfigured()) throw new Error('Object storage is not configured (STORAGE_BUCKET, STORAGE_ACCESS_KEY_ID, STORAGE_SECRET_ACCESS_KEY)');
+  return (client ??= new Bun.S3Client({
+    bucket: env.storage.bucket,
+    region: env.storage.region,
+    endpoint: env.storage.endpoint || `https://s3.${env.storage.region}.amazonaws.com`,
+    accessKeyId: env.storage.accessKeyId,
+    secretAccessKey: env.storage.secretAccessKey,
+  }));
+}
+
+/** Tests: replace the client. */
+export function setS3Client(c: InstanceType<typeof Bun.S3Client> | null) {
+  client = c;
+}
+
+export const bucketKey = (key: string, visibility: Visibility = 'RESTRICTED') => {
+  assertSafeKey(key);
+  return `${visibility === 'PUBLIC' ? 'public' : 'media'}/${key}`;
+};
+
+/** The bucket this server holds credentials for (files are read with them, not through a CDN). */
+export const isManagedBucket = (p: IStorageProvider) => p.provider_type !== 'LOCAL' && !!p.configuration?.bucket && p.configuration.bucket === env.storage.bucket && objectStorageConfigured();
+
+/** The object storage provider row, created (and kept in step with the environment) on first use. */
+export async function objectStorageProvider() {
+  const configuration = { bucket: env.storage.bucket, region: env.storage.region, endpoint: env.storage.endpoint || null, public_base_url: env.storage.publicUrl || null };
+  const p = await StorageProvider.findOneAndUpdate(
+    { name: OBJECT_PROVIDER_NAME },
+    { $set: { configuration, is_active: true }, $setOnInsert: { name: OBJECT_PROVIDER_NAME, provider_type: 'S3' } },
+    { upsert: true, returnDocument: 'after' },
+  ).orFail();
+  providerCache.delete(p._id);
+  return p;
+}
+
+/** Where new media goes: the bucket when configured, else the server folder. */
+export async function storageForNewMedia() {
+  return objectStorageConfigured() ? objectStorageProvider() : localStorageProvider();
+}
+
+const TYPES: Record<string, string> = {
+  '.m3u8': 'application/vnd.apple.mpegurl',
+  '.mpd': 'application/dash+xml',
+  '.m4s': 'video/iso.segment',
+  '.mp4': 'video/mp4',
+  '.m4a': 'audio/mp4',
+  '.ts': 'video/mp2t',
+  '.aac': 'audio/aac',
+  '.vtt': 'text/vtt; charset=utf-8',
+  '.jpg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+};
+export const contentTypeOf = (key: string) => TYPES[path.extname(key).toLowerCase()] ?? 'application/octet-stream';
+
+async function filesUnder(dir: string, prefix: string): Promise<{ file: string; key: string }[]> {
+  const out: { file: string; key: string }[] = [];
+  for (const e of await readdir(dir, { withFileTypes: true })) {
+    const full = path.join(dir, e.name);
+    if (e.isDirectory()) out.push(...(await filesUnder(full, `${prefix}/${e.name}`)));
+    else out.push({ file: full, key: `${prefix}/${e.name}` });
+  }
+  return out;
+}
+
+/**
+ * Moves a file (or a whole package folder) made under MEDIA_ROOT to the given
+ * storage. Nothing to do for LOCAL. Local copies are removed once every file is
+ * in the bucket, so a failed move can simply run again.
+ */
+export async function moveToStorage(target: IStorageProvider, key: string, opts: { visibility: Visibility; folder?: boolean }) {
+  if (target.provider_type === 'LOCAL') return { files: 0, bytes: 0 };
+  if (!isManagedBucket(target)) throw new Error(`No credentials for storage "${target.name}"`);
+  const s3 = s3Client();
+  const local = localPath(key);
+  const files = opts.folder ? await filesUnder(local, key) : [{ file: local, key }];
+  let bytes = 0;
+  // Segments first, the manifest last: a player never sees a manifest whose parts are missing.
+  files.sort((a, b) => Number(/\.(m3u8|mpd)$/.test(a.key)) - Number(/\.(m3u8|mpd)$/.test(b.key)));
+  let next = 0;
+  const worker = async () => {
+    for (;;) {
+      const f = files[next++];
+      if (!f) return;
+      const size = (await stat(f.file)).size;
+      await s3.write(bucketKey(f.key, opts.visibility), Bun.file(f.file), { type: contentTypeOf(f.key) });
+      bytes += size;
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(6, files.length) }, worker));
+  await rm(local, { recursive: !!opts.folder, force: true });
+  return { files: files.length, bytes };
+}
+
+/** Removes a file or package from storage (best effort). */
+export async function deleteFromStorage(p: IStorageProvider, key: string, opts: { visibility: Visibility; folder?: boolean }) {
+  if (p.provider_type === 'LOCAL') {
+    await rm(localPath(key), { recursive: !!opts.folder, force: true });
+    return;
+  }
+  if (!isManagedBucket(p)) return;
+  const s3 = s3Client();
+  if (!opts.folder) {
+    await s3.delete(bucketKey(key, opts.visibility)).catch(() => undefined);
+    return;
+  }
+  const prefix = `${bucketKey(key, opts.visibility)}/`;
+  for (;;) {
+    const page = await s3.list({ prefix, maxKeys: 1000 });
+    const keys = (page.contents ?? []).map((c) => c.key);
+    if (!keys.length) return;
+    await Promise.all(keys.map((k) => s3.delete(k).catch(() => undefined)));
+    if (!page.isTruncated) return;
+  }
+}
+
+/** Short-lived signed URL for a restricted object (players fetch it directly). */
+export const signedUrl = (key: string, seconds: number) => s3Client().presign(bucketKey(key), { expiresIn: Math.max(60, Math.min(seconds, 6 * 3600)), method: 'GET' });
+
+/** Can this server read and write the bucket? */
+export async function checkObjectStorage(): Promise<{ ok: boolean; message: string; latencyMs: number }> {
+  const started = performance.now();
+  try {
+    const s3 = s3Client();
+    const probe = `media/.health/${crypto.randomUUID()}.txt`;
+    await s3.write(probe, 'ok', { type: 'text/plain' });
+    const back = await s3.file(probe).text();
+    await s3.delete(probe);
+    return { ok: back === 'ok', message: back === 'ok' ? `Bucket ${env.storage.bucket} reachable` : 'Bucket returned other content', latencyMs: Math.round(performance.now() - started) };
+  } catch (e) {
+    return { ok: false, message: `Bucket not reachable: ${(e as Error).message}`, latencyMs: Math.round(performance.now() - started) };
+  }
 }

@@ -1,4 +1,6 @@
 import path from 'node:path/posix';
+import { Readable } from 'node:stream';
+import { env } from '../../../config/env';
 import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
 import { AppError } from '../../../common/errors';
@@ -12,7 +14,7 @@ import { audit } from '../../Identity_Services/Services/audit';
 import { MediaAsset } from '../../Media_Services/Models';
 import { ingestSubtitle } from '../../Media_Services/Services/ingest';
 import { scopeCovers, verifyPlayback } from '../../Media_Services/Services/playbackTokens';
-import { assertSafeKey, localPath, storageProviderById } from '../../Media_Services/Services/storage';
+import { assertSafeKey, isManagedBucket, localPath, signedUrl, storageProviderById } from '../../Media_Services/Services/storage';
 import { MAPPED_CONTENT_TYPES } from '../../Integrations_Services/Models';
 import { ACCESS_TYPES, CONTENT_PROVIDER_TYPES, CONTENT_TYPES, DISTRIBUTION_TYPES, GRANT_TYPES, PROVIDER_ADAPTERS } from '../Models';
 import { countryOf } from '../Services/access';
@@ -161,6 +163,38 @@ const fail = (res: Response, status: number, code: string, message: string) => {
   res.status(status).json({ error: { code, message } });
 };
 
+/** Streams a restricted object from the bucket (with Range support for MP4 seeking). */
+async function proxyObject(req: Request, res: Response, key: string, headers: Record<string, string>) {
+  const range = req.get('range');
+  let upstream: globalThis.Response;
+  try {
+    upstream = await fetch(signedUrl(key, 300), { headers: range ? { range } : {}, signal: AbortSignal.timeout(30_000) });
+  } catch (e) {
+    log.warn('Object storage read failed', { key, error: (e as Error).message });
+    return fail(res, 502, 'STREAM_UNAVAILABLE', 'The video storage is not reachable. Try again.');
+  }
+  if (upstream.status === 404 || upstream.status === 403) {
+    await upstream.body?.cancel();
+    return fail(res, 404, 'NOT_FOUND', 'File not found.');
+  }
+  if (!upstream.ok && upstream.status !== 206) {
+    await upstream.body?.cancel();
+    return fail(res, 502, 'STREAM_UNAVAILABLE', 'The video storage answered with an error.');
+  }
+  res.status(upstream.status);
+  for (const [k, v] of Object.entries(headers)) res.setHeader(k, v);
+  for (const h of ['content-length', 'content-range', 'etag', 'last-modified']) {
+    const v = upstream.headers.get(h);
+    if (v) res.setHeader(h, v);
+  }
+  res.setHeader('Accept-Ranges', 'bytes');
+  if (!upstream.body) return res.end();
+  const body = Readable.fromWeb(upstream.body as import('node:stream/web').ReadableStream);
+  req.on('close', () => body.destroy());
+  body.on('error', () => res.destroy());
+  body.pipe(res);
+}
+
 function send(res: Response, file: string, headers: Record<string, string>) {
   return new Promise<void>((resolve) => {
     res.sendFile(file, { headers, dotfiles: 'deny', acceptRanges: true, cacheControl: false, lastModified: true }, (err) => {
@@ -195,11 +229,25 @@ export function mediaRouter() {
       return fail(res, 410, 'SESSION_EXPIRED', 'This playback session has ended.');
     }
     const storage = await storageProviderById(claims.spid);
-    if (!storage || storage.provider_type !== 'LOCAL' || !storage.is_active) return fail(res, 404, 'NOT_FOUND', 'File not found.');
+    if (!storage || !storage.is_active || (storage.provider_type !== 'LOCAL' && !isManagedBucket(storage))) return fail(res, 404, 'NOT_FOUND', 'File not found.');
     const ext = path.extname(key).toLowerCase();
     const remaining = Math.max(0, claims.e - Math.floor(Date.now() / 1000));
     const isManifest = ext === '.m3u8' || ext === '.mpd' || ext === '.vtt';
     metrics.inc('playback_file_requests_total', { type: ext.slice(1) || 'other' });
+    if (storage.provider_type !== 'LOCAL') {
+      // Manifests and subtitles always come through here (their relative links
+      // must keep pointing at this signed path); segments too, unless redirect mode.
+      if (!isManifest && env.storage.delivery === 'redirect') {
+        res.setHeader('Cache-Control', 'private, no-store');
+        return res.redirect(302, signedUrl(key, Math.min(remaining, 3600)));
+      }
+      return proxyObject(req, res, key, {
+        'Content-Type': CONTENT_TYPES_BY_EXT[ext] ?? 'application/octet-stream',
+        'Cache-Control': isManifest ? 'private, no-cache' : `private, max-age=${Math.min(3600, remaining)}`,
+        'Cross-Origin-Resource-Policy': 'cross-origin',
+        'X-Content-Type-Options': 'nosniff',
+      });
+    }
     await send(res, localPath(key), {
       'Content-Type': CONTENT_TYPES_BY_EXT[ext] ?? 'application/octet-stream',
       'Cache-Control': isManifest ? 'private, no-cache' : `private, max-age=${Math.min(3600, remaining)}`,

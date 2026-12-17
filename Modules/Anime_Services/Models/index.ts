@@ -4,6 +4,7 @@
 import { Schema, model } from 'mongoose';
 import { titleKeys } from '../../../common/titles';
 import { ref, tableOptions, uuidId } from '../../Identity_Services/Models/shared';
+import { castModels } from './cast';
 
 export const ANIME_FORMATS = ['TV', 'MOVIE', 'OVA', 'ONA', 'SPECIAL', 'MUSIC'] as const;
 export const ANIME_STATUSES = ['NOT_YET_RELEASED', 'RELEASING', 'FINISHED', 'CANCELLED'] as const;
@@ -40,6 +41,10 @@ export interface IAnime {
   alternative_titles: string[];
   /** Normalised forms of every title, for matching uploaded file names. */
   title_keys: string[];
+  /** Themes ("Time Travel", "Revenge"…): AniList tags without spoilers. */
+  tags: string[];
+  /** When cast, themes and story text were last fetched (null = not yet). */
+  enriched_at: Date | null;
   created_at: Date;
   updated_at: Date;
 }
@@ -72,6 +77,8 @@ const animeSchema = new Schema<IAnime>(
     studios: { type: [String], default: [] },
     alternative_titles: { type: [String], default: [] },
     title_keys: { type: [String], default: [], index: true },
+    tags: { type: [String], default: [], index: true },
+    enriched_at: { type: Date, default: null },
   },
   tableOptions('anime'),
 );
@@ -83,6 +90,9 @@ animeSchema.pre('save', function () {
 });
 animeSchema.index({ is_published: 1, popularity_score: -1 });
 animeSchema.index({ is_published: 1, season_year: -1, season: 1 });
+animeSchema.index({ is_published: 1, format: 1, popularity_score: -1 });
+animeSchema.index({ studios: 1 });
+animeSchema.index({ enriched_at: 1 });
 export const Anime = model<IAnime>('Anime', animeSchema);
 
 // A title with no letters or digits gets [''] so the backfill does not pick it up again.
@@ -240,4 +250,5 @@ const episodeTranslationSchema = new Schema(
 episodeTranslationSchema.index({ episode_id: 1, language_code: 1 }, { unique: true });
 export const AnimeEpisodeTranslation = model('AnimeEpisodeTranslation', episodeTranslationSchema);
 
-export const animeModels = [Anime, AnimeSeason, AnimeEpisode, Genre, AnimeGenre, AnimeTranslation, AnimeEpisodeTranslation];
+export const animeModels = [Anime, AnimeSeason, AnimeEpisode, Genre, AnimeGenre, AnimeTranslation, AnimeEpisodeTranslation, ...castModels];
+export * from './cast';

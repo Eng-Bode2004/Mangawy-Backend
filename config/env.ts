@@ -78,6 +78,28 @@ export const env = {
     allowPrivateOrigins: process.env.ALLOW_PRIVATE_ORIGINS === '1',
   },
 
+  /**
+   * Object storage (S3 or S3-compatible) for processed videos, subtitles and
+   * thumbnails. Credentials come only from the environment, never the database.
+   * When unset, media stays in MEDIA_ROOT on the server.
+   */
+  storage: {
+    bucket: process.env.STORAGE_BUCKET?.trim() ?? '',
+    region: process.env.STORAGE_REGION?.trim() || 'us-east-1',
+    /** Empty for AWS (derived from the region); set for R2, MinIO, etc. */
+    endpoint: process.env.STORAGE_ENDPOINT?.trim().replace(/\/+$/, '') ?? '',
+    accessKeyId: process.env.STORAGE_ACCESS_KEY_ID?.trim() ?? '',
+    secretAccessKey: process.env.STORAGE_SECRET_ACCESS_KEY?.trim() ?? '',
+    /** Public URL of the bucket's public/ folder (covers, thumbnails). */
+    publicUrl: process.env.STORAGE_PUBLIC_URL?.trim() ?? '',
+    /**
+     * How players get video segments: 'proxy' streams them through the API
+     * (works everywhere); 'redirect' sends players to short-lived signed S3
+     * URLs (less API traffic; the bucket needs a CORS rule for the website).
+     */
+    delivery: process.env.STORAGE_DELIVERY === 'redirect' ? ('redirect' as const) : ('proxy' as const),
+  },
+
   /** Background jobs: catalogue sync and upload processing. */
   jobs: {
     /** Run the job worker in this process ('0' = enqueue only, e.g. API-only replicas). */

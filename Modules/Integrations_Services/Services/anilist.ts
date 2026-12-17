@@ -421,7 +421,11 @@ export async function upsertAniListMedia(m: AniMedia): Promise<UpsertOutcome> {
   if (m.description !== undefined) fields.synopsis = plain(m.description);
   let anime = mapping ? await Anime.findById(mapping.internal_content_id) : null;
   const created = !anime;
-  if (anime) anime.set(fields);
+  if (anime) {
+    anime.set(fields);
+    // A new synopsis means new story text (and maybe cast): enrich again.
+    if (anime.isModified('synopsis')) anime.enriched_at = null;
+  }
   else {
     // Catalogue titles are listed straight away (episodes show "video coming
     // soon" until an upload is processed) unless CATALOG_AUTO_PUBLISH=0.
@@ -482,6 +486,36 @@ export async function upsertAniListMedia(m: AniMedia): Promise<UpsertOutcome> {
   }
   metrics.inc('anilist_imports_total', { outcome: created ? 'created' : 'updated' });
   return { anilistId: m.id, animeId: anime._id, title: anime.title, created, episodesCreated, episodesTitled, matchedBy };
+}
+
+// ── Cast, themes (tags) ────────────────────────────────────────────────
+
+export interface AniName { full: string | null; native: string | null; alternative?: (string | null)[] | null }
+export interface AniCastMedia {
+  id: number;
+  tags: { name: string; rank: number | null; isMediaSpoiler: boolean; isGeneralSpoiler: boolean; isAdult: boolean }[] | null;
+  characters: {
+    edges: {
+      role: 'MAIN' | 'SUPPORTING' | 'BACKGROUND' | null;
+      node: { id: number; name: AniName; image: { medium: string | null } | null; favourites: number | null } | null;
+      voiceActors: { id: number; name: AniName; image: { medium: string | null } | null; languageV2: string | null; favourites: number | null }[] | null;
+    }[];
+  } | null;
+}
+
+const CAST_FIELDS = `id tags { name rank isMediaSpoiler isGeneralSpoiler isAdult }
+  characters(sort: [ROLE, RELEVANCE, ID], perPage: 12) { edges { role node { id name { full native alternative } image { medium } favourites }
+    voiceActors(language: JAPANESE, sort: [RELEVANCE, ID]) { id name { full native } image { medium } languageV2 favourites } } }`;
+
+/** Themes and main cast (Japanese voice actors) of up to 50 titles in one request. */
+export async function fetchCastBatch(anilistIds: number[], opts: { signal?: AbortSignal } = {}): Promise<AniCastMedia[]> {
+  if (!anilistIds.length) return [];
+  const data = await gql<{ Page: { media: AniCastMedia[] } }>(
+    `query ($ids: [Int], $perPage: Int) { Page(page: 1, perPage: $perPage) { media(id_in: $ids, type: ANIME) { ${CAST_FIELDS} } } }`,
+    { ids: anilistIds.slice(0, 50), perPage: Math.min(50, anilistIds.length) },
+    { signal: opts.signal, patient: true },
+  );
+  return data.Page.media;
 }
 
 /** Imports (or refreshes) one AniList title. */

@@ -36,6 +36,7 @@ const syncBody = z.discriminatedUnion('type', [
   z.object({ type: z.literal('crawl'), fromYear: z.number().int().min(1900).max(2100).optional(), toYear: z.number().int().min(1900).max(2100).optional() }),
   z.object({ type: z.literal('refresh'), limit: z.number().int().min(1).max(20_000).default(1000), olderThanHours: z.number().min(0).max(24 * 365).default(0) }),
   z.object({ type: z.literal('airing'), hours: z.number().int().min(1).max(24 * 14).default(48) }),
+  z.object({ type: z.literal('enrich'), limit: z.number().int().min(1).max(100_000).optional(), force: z.boolean().optional() }),
   z.object({ type: z.literal('audit') }),
 ]);
 
@@ -46,6 +47,8 @@ const createBody = z.object({
   lastModified: z.number().int().min(0).optional(),
   mimeType: z.string().trim().max(100).optional(),
   batchId: uuid.optional(),
+  episodeId: uuid.optional(),
+  replaceExisting: z.boolean().optional(),
 });
 
 const assignBody = z
@@ -75,7 +78,7 @@ export function adminImportRouter() {
   r.get('/sync', async (_req, res) => res.json(await syncStatus()));
   r.post('/sync', rateLimit({ name: 'catalog-sync-run', windowMs: 60_000, max: 20 }), validate({ body: syncBody }), async (req, res) => {
     const { type, ...payload } = req.body as z.infer<typeof syncBody>;
-    const { job, created } = await enqueueJob(`catalog.${type}`, payload, { createdBy: who(req), dedupeKey: type === 'crawl' ? 'catalog.crawl' : undefined, maxAttempts: type === 'crawl' ? 20 : 3, priority: 1 });
+    const { job, created } = await enqueueJob(`catalog.${type}`, payload, { createdBy: who(req), dedupeKey: type === 'crawl' || type === 'enrich' ? `catalog.${type}` : undefined, maxAttempts: type === 'crawl' ? 20 : 3, priority: 1 });
     await audit(req, { action: 'catalog.sync_started', targetType: 'background_job', targetId: job._id, details: { type, ...payload } });
     res.status(created ? 202 : 200).json({ job, created });
   });

@@ -1,5 +1,6 @@
-// Ingest: package a licensed source video into LOCAL storage and register the
-// media_assets, media_processing_jobs, streaming_assets (and subtitles).
+// Ingest: package a licensed source video and register the media_assets,
+// media_processing_jobs, streaming_assets (and subtitles). Packages are made in
+// MEDIA_ROOT, then moved to object storage when it is configured.
 import { createHash } from 'node:crypto';
 import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -9,7 +10,7 @@ import { ContentProvider, StreamingAsset, Subtitle, type StreamProtocol } from '
 import { MediaAsset, MediaProcessingJob } from '../Models';
 import { inspectSource } from './manifests';
 import { packageDash, packageHls, packageMp4, srtToVtt, type Rung } from './packager';
-import { localPath, localStorageProvider } from './storage';
+import { localPath, moveToStorage, storageForNewMedia } from './storage';
 
 async function dirSize(dir: string): Promise<number> {
   let total = 0;
@@ -45,7 +46,7 @@ export async function ingestEpisodeVideo(opts: IngestOptions) {
   const provider = await ContentProvider.findById(opts.providerId).lean();
   if (!provider) throw notFound('Content provider');
   if (provider.adapter !== 'MANGAWY_STORAGE') throw new AppError('VALIDATION_FAILED', 'Only MANGAWY_STORAGE providers keep files in Mangawy storage.');
-  const storage = await localStorageProvider();
+  const storage = await storageForNewMedia();
   const results = [];
 
   for (const protocol of opts.protocols) {
@@ -83,6 +84,7 @@ export async function ingestEpisodeVideo(opts: IngestOptions) {
         duration_seconds: packaged.info.durationSeconds,
         checksum_sha256: await sha256(manifestPath),
       });
+      await moveToStorage(storage, protocol === 'MP4' ? key : folderKey, { visibility: 'RESTRICTED', folder: protocol !== 'MP4' });
       await asset.save();
       await MediaProcessingJob.updateOne({ _id: job._id }, { status: 'COMPLETED', completed_at: new Date() });
       const streaming = await StreamingAsset.findOneAndUpdate(
@@ -131,11 +133,12 @@ export async function ingestSubtitle(opts: { episodeId: string; content: string;
   if (!/\d\d:\d\d\.\d{3} --> /.test(text)) throw new AppError('VALIDATION_FAILED', 'The subtitle file has no cues.', { field: 'content' });
   const lang = opts.languageCode.toLowerCase();
   const official = opts.isOfficial ?? true;
-  const storage = await localStorageProvider();
+  const storage = await storageForNewMedia();
   const key = `anime/${episode.anime_id}/${episode._id}/subs/${lang}${official ? '' : '-community'}.vtt`;
   const file = localPath(key);
   await mkdir(path.dirname(file), { recursive: true });
   await writeFile(file, text, 'utf8');
+  await moveToStorage(storage, key, { visibility: 'RESTRICTED' });
   const bytes = Buffer.byteLength(text);
   const asset = await MediaAsset.findOneAndUpdate(
     { storage_key: key },

@@ -5,8 +5,18 @@ import { publicMediaUrl } from '../../Media_Services/Services/storage';
 import { ContentProvider, StreamingAsset } from '../../Content_Access_Services/Models';
 import { Anime, AnimeEpisode, AnimeEpisodeTranslation, AnimeGenre, AnimeSeason, AnimeTranslation, Genre, type IAnime } from '../Models';
 
+/** How the website and app list titles: films, shows, and the rest (music videos). */
+export type TitleKind = 'movie' | 'series' | 'other';
+export const SERIES_FORMATS: IAnime['format'][] = ['TV', 'OVA', 'ONA', 'SPECIAL'];
+export const kindOf = (format: IAnime['format']): TitleKind => (format === 'MOVIE' ? 'movie' : SERIES_FORMATS.includes(format) ? 'series' : 'other');
+/** Anime filter for a kind. */
+export const kindFilter = (kind: TitleKind) => (kind === 'movie' ? { format: 'MOVIE' } : kind === 'series' ? { format: { $in: SERIES_FORMATS } } : { format: { $nin: ['MOVIE', ...SERIES_FORMATS] } });
+
 export interface CatalogQuery {
   q?: string;
+  kind?: TitleKind;
+  /** Only titles that can be watched now. */
+  available?: boolean;
   genre?: string;
   format?: IAnime['format'];
   status?: IAnime['status'];
@@ -33,12 +43,34 @@ async function genresById() {
   return new Map(list.map((g) => [g._id, g]));
 }
 
-async function cards(rows: IAnime[], lang: string, apiBase: string) {
+/** Playable episodes per title (an active, available video on an active source). */
+export async function playableEpisodeCounts(animeIds: string[]): Promise<Map<string, number>> {
+  if (!animeIds.length) return new Map();
+  const { readyEpisodeIds } = await import('../../Integrations_Services/Services/catalogSync');
+  const eps = await AnimeEpisode.find({ anime_id: { $in: animeIds }, is_published: true }, { anime_id: 1 }).lean();
+  const ready = await readyEpisodeIds(eps.map((e) => e._id));
+  const n = new Map<string, number>();
+  for (const e of eps) if (ready.has(e._id)) n.set(e.anime_id, (n.get(e.anime_id) ?? 0) + 1);
+  return n;
+}
+
+const withVideoCache = new TtlCache<string[]>(2);
+/** Ids of titles with at least one playable episode (cached for a minute). */
+export async function animeIdsWithVideo(): Promise<string[]> {
+  return withVideoCache.wrap('ids', 60_000, async () => {
+    const { readyEpisodeIds } = await import('../../Integrations_Services/Services/catalogSync');
+    const ready = [...(await readyEpisodeIds())];
+    return (await AnimeEpisode.distinct('anime_id', { _id: { $in: ready }, is_published: true })) as string[];
+  });
+}
+
+export async function cards(rows: IAnime[], lang: string, apiBase: string) {
   const ids = rows.map((r) => r._id);
-  const [translations, links, genres] = await Promise.all([
+  const [translations, links, genres, playable] = await Promise.all([
     AnimeTranslation.find({ anime_id: { $in: ids }, language_code: lang }).lean(),
     AnimeGenre.find({ anime_id: { $in: ids } }).lean(),
     genresById(),
+    playableEpisodeCounts(ids),
   ]);
   const tr = new Map(translations.map((t) => [t.anime_id, t]));
   return Promise.all(
@@ -47,10 +79,12 @@ async function cards(rows: IAnime[], lang: string, apiBase: string) {
       title: tr.get(a._id)?.title ?? a.title,
       originalTitle: a.original_title,
       format: a.format,
+      kind: kindOf(a.format),
       status: a.status,
       season: a.season,
       seasonYear: a.season_year,
       episodeCount: a.episode_count,
+      playableEpisodes: playable.get(a._id) ?? 0,
       averageScore: a.average_score,
       popularity: a.popularity_score,
       ageRating: a.age_rating,
@@ -65,7 +99,8 @@ async function cards(rows: IAnime[], lang: string, apiBase: string) {
 }
 
 export async function searchAnime(q: CatalogQuery, apiBase: string) {
-  const filter: Record<string, unknown> = { is_published: true };
+  const filter: Record<string, unknown> = { is_published: true, ...(q.kind ? kindFilter(q.kind) : {}) };
+  if (q.available) filter._id = { $in: await animeIdsWithVideo() };
   if (q.format) filter.format = q.format;
   if (q.status) filter.status = q.status;
   if (q.season) filter.season = q.season;
@@ -125,6 +160,7 @@ export async function animeDetails(id: string, lang: string, apiBase: string) {
     endDate: a.end_date,
     bannerUrl: await publicMediaUrl(a.banner_media_id, apiBase),
     studios: a.studios ?? [],
+    themes: a.tags ?? [],
     nextEpisode: a.next_episode_number && a.next_episode_at ? { number: a.next_episode_number, airsAt: a.next_episode_at } : null,
     seasons,
   };

@@ -1,11 +1,11 @@
 // MANGAWY_STORAGE: the licensor delivered the video files and Mangawy hosts
-// them (LOCAL folder, or object storage behind a public CDN).
+// them (LOCAL folder, Mangawy's own bucket, or object storage behind a public CDN).
 import { access } from 'node:fs/promises';
 import path from 'node:path/posix';
 import type { IMediaAsset } from '../../../Media_Services/Models';
 import { MIME_TYPES, inspectSource } from '../../../Media_Services/Services/manifests';
 import { signPlayback } from '../../../Media_Services/Services/playbackTokens';
-import { mediaRoot, readObject, remoteUrl, statObject, storageProviderById } from '../../../Media_Services/Services/storage';
+import { checkObjectStorage, isManagedBucket, mediaRoot, objectStorageConfigured, readObject, remoteUrl, statObject, storageProviderById } from '../../../Media_Services/Services/storage';
 import type { IContentProvider, IStreamingAsset } from '../../Models';
 import { StreamError, type AdapterContext, type StreamingProviderAdapter } from './types';
 
@@ -44,6 +44,7 @@ export const mangawyStorageAdapter: StreamingProviderAdapter = {
   },
 
   async health() {
+    if (objectStorageConfigured()) return checkObjectStorage();
     const started = performance.now();
     try {
       await access(mediaRoot());
@@ -70,7 +71,8 @@ export const mangawyStorageAdapter: StreamingProviderAdapter = {
   async resolve(_ctx, asset, media, req) {
     const storage = await storageFor(media);
     const key = media!.storage_key;
-    if (storage.provider_type === 'LOCAL') {
+    if (storage.provider_type === 'LOCAL' || isManagedBucket(storage)) {
+      // Served through the API's signed playback links (the bucket stays private).
       // Packages unlock their whole folder (renditions, segments); a single file only itself.
       const scope = asset.protocol === 'HLS' || asset.protocol === 'DASH' ? `${path.dirname(key)}/` : key;
       const token = signPlayback({ sid: req.sessionId, spid: storage._id, p: scope, e: Math.floor(req.expiresAt.getTime() / 1000) });

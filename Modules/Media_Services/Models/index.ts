@@ -20,7 +20,7 @@ export interface IStorageProvider {
    * Non-secret settings only. `public_base_url`: HTTPS base for PUBLIC files
    * (CDN/custom domain). Access keys never go here.
    */
-  configuration: { public_base_url?: string };
+  configuration: { public_base_url?: string | null; bucket?: string; region?: string; endpoint?: string | null };
   is_active: boolean;
   created_at: Date;
 }
