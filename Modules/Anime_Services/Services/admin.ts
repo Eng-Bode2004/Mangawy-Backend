@@ -77,7 +77,7 @@ export async function adminAnime(id: string, apiBase = '') {
   const state = new Map(states.episodes.map((e) => [e.id, e]));
   const linkUrl = (a: (typeof assets)[number]) => {
     const p = providers.get(a.provider_id);
-    if (p?.adapter !== 'LICENSED_ORIGIN' || !a.external_asset_reference) return null;
+    if ((p?.adapter !== 'LICENSED_ORIGIN' && p?.adapter !== 'PARTNER_EMBED') || !a.external_asset_reference) return null;
     try {
       return new URL(a.external_asset_reference, p.configuration?.origin_base_url ?? undefined).toString();
     } catch {
@@ -106,7 +106,7 @@ export async function adminAnime(id: string, apiBase = '') {
             .filter((a) => a.episode_id === e._id)
             .map((a) => ({
               ...a,
-              source: providers.get(a.provider_id)?.adapter === 'LICENSED_ORIGIN' ? 'LINK' : 'UPLOAD',
+              source: ({ LICENSED_ORIGIN: 'LINK', PARTNER_EMBED: 'EMBED' } as const)[providers.get(a.provider_id)?.adapter as 'LICENSED_ORIGIN'] ?? 'UPLOAD',
               providerName: providers.get(a.provider_id)?.name ?? null,
               providerActive: providers.get(a.provider_id)?.is_active ?? false,
               url: linkUrl(a),

@@ -14,7 +14,7 @@ import { ANIME_FORMATS, ANIME_STATUSES, SEASONS, SOURCE_MATERIALS } from '../Mod
 import * as adminCatalog from '../Services/admin';
 import { animeDetails, listEpisodes, listGenres, listSeasons, searchAnime } from '../Services/catalog';
 import * as discovery from '../Services/discover';
-import { addEpisodeLink, removeEpisodeLink } from '../../Content_Access_Services/Services/links';
+import { addEpisodeEmbed, addEpisodeLink, removeEpisodeLink } from '../../Content_Access_Services/Services/links';
 
 const uuid = z.uuid();
 const idParams = z.object({ id: uuid });
@@ -183,6 +183,25 @@ export function adminCatalogRouter() {
     async (req, res) => {
       const out = await addEpisodeLink(req.params.id as string, req.body, who(req));
       await audit(req, { action: 'catalog.episode_link_add', targetType: 'episode', targetId: req.params.id as string, details: { host: out.source.host, protocol: out.protocol, assetId: out.assetId, playable: out.playable, rightsConfirmed: req.body.confirmRights } });
+      res.status(201).json(out);
+    },
+  );
+  r.post(
+    '/episodes/:id/embeds',
+    authorize('streaming:manage'),
+    authorize('licenses:manage'),
+    validate({
+      params: idParams,
+      body: z.object({
+        url: z.string().trim().min(8).max(2000),
+        languageCode: z.string().trim().toLowerCase().regex(/^[a-z]{2,3}$/).default('ja'),
+        confirmRights: z.boolean().default(false),
+        rightsReference: z.string().trim().max(255).optional(),
+      }),
+    }),
+    async (req, res) => {
+      const out = await addEpisodeEmbed(req.params.id as string, req.body, who(req));
+      await audit(req, { action: 'catalog.episode_embed_add', targetType: 'episode', targetId: req.params.id as string, details: { host: out.source.host, assetId: out.assetId, rightsConfirmed: req.body.confirmRights } });
       res.status(201).json(out);
     },
   );

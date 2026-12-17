@@ -259,11 +259,14 @@ export async function listAssets(episodeId: string) {
   return { assets, subtitles };
 }
 
-export async function createExternalAsset(input: { episode_id: string; provider_id: string; external_asset_reference: string; protocol: 'HLS' | 'DASH' | 'MP4'; language_code: string; resolution?: string | null; priority?: number }) {
+export async function createExternalAsset(input: { episode_id: string; provider_id: string; external_asset_reference: string; protocol: 'HLS' | 'DASH' | 'MP4' | 'EMBED'; language_code: string; resolution?: string | null; priority?: number }) {
   const [p, ep] = await Promise.all([ContentProvider.findById(input.provider_id).lean(), AnimeEpisode.exists({ _id: input.episode_id })]);
   if (!p) throw new AppError('VALIDATION_FAILED', 'Unknown provider.', { field: 'provider_id' });
   if (!ep) throw new AppError('VALIDATION_FAILED', 'Unknown episode.', { field: 'episode_id' });
-  if (p.adapter !== 'LICENSED_ORIGIN') throw new AppError('VALIDATION_FAILED', 'Files for Mangawy storage are added with the ingest command, not by reference.', { field: 'provider_id' });
+  if (p.adapter === 'MANGAWY_STORAGE') throw new AppError('VALIDATION_FAILED', 'Files for Mangawy storage are added with the ingest command, not by reference.', { field: 'provider_id' });
+  if ((p.adapter === 'PARTNER_EMBED') !== (input.protocol === 'EMBED')) {
+    throw new AppError('VALIDATION_FAILED', p.adapter === 'PARTNER_EMBED' ? 'Official embed partners only take EMBED assets.' : 'EMBED assets belong to an official embed partner.', { field: 'protocol' });
+  }
   try {
     assetUrl(p, input.external_asset_reference);
   } catch (e) {

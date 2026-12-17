@@ -10,6 +10,7 @@ import { AppError, notFound } from '../../../common/errors';
 import { CircuitBreaker, Semaphore, TtlCache, retry, withTimeout } from '../../../common/resilience';
 import { logger, metrics } from '../../../infrastructure/observability';
 import { Anime, AnimeEpisode, AnimeSeason, type IAnime, type IAnimeEpisode, type IAnimeSeason } from '../../Anime_Services/Models';
+import { clearVideoAvailability } from '../../Anime_Services/Services/catalog';
 import { recordAudit, recordError } from '../../Audit_Services';
 import { MediaAsset, type IMediaAsset } from '../../Media_Services/Models';
 import { signPlayback } from '../../Media_Services/Services/playbackTokens';
@@ -31,6 +32,7 @@ import {
 import { evaluateAccess, licenseFor, type AccessDecision, type LicenseProblem } from './access';
 import { licensedOriginAdapter } from './providers/licensedOrigin';
 import { mangawyStorageAdapter } from './providers/mangawyStorage';
+import { partnerEmbedAdapter } from './providers/partnerEmbed';
 import { classify, StreamError, type AdapterContext, type ResolvedStream, type SourceProbe, type StreamingProviderAdapter } from './providers/types';
 
 const log = logger('streaming');
@@ -40,6 +42,7 @@ const log = logger('streaming');
 const ADAPTERS: Record<ProviderAdapterKey, StreamingProviderAdapter> = {
   MANGAWY_STORAGE: mangawyStorageAdapter,
   LICENSED_ORIGIN: licensedOriginAdapter,
+  PARTNER_EMBED: partnerEmbedAdapter,
 };
 
 export const adapterFor = (key: ProviderAdapterKey) => ADAPTERS[key];
@@ -177,7 +180,8 @@ export interface SourcesResult extends EpisodeContext {
   unavailable: { assetId: string; providerName: string | null; protocol: StreamProtocol; reason: UnavailableReason; message?: string }[];
 }
 
-const PROTOCOL_SCORE: Record<StreamProtocol, number> = { HLS: 30, DASH: 28, MP4: 10, OTHER: 0 };
+// Mangawy's own player first; a partner's embedded player when nothing else plays.
+const PROTOCOL_SCORE: Record<StreamProtocol, number> = { HLS: 30, DASH: 28, MP4: 10, EMBED: 2, OTHER: 0 };
 
 function scoreOf(p: IContentProvider, a: IStreamingAsset, probe: SourceProbe) {
   const rt = runtime(p).breaker.snapshot();
@@ -607,6 +611,7 @@ export function streamingMetrics() {
 }
 
 export function clearStreamingCaches() {
+  clearVideoAvailability();
   probeCache.clear();
   metaCache.clear();
   sessionStatusCache.clear();

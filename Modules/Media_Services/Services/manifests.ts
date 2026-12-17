@@ -110,5 +110,6 @@ export const MIME_TYPES: Record<StreamProtocol, string> = {
   HLS: 'application/x-mpegurl',
   DASH: 'application/dash+xml',
   MP4: 'video/mp4',
+  EMBED: 'text/html',
   OTHER: 'application/octet-stream',
 };

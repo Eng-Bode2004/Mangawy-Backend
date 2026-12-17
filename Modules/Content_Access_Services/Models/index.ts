@@ -4,7 +4,8 @@ import { ref, tableOptions, uuidId, whenString } from '../../Identity_Services/M
 
 export const CONTENT_PROVIDER_TYPES = ['STREAMING', 'PUBLISHER', 'DISTRIBUTOR', 'INTERNAL'] as const;
 /** How the streaming engine reaches a provider's video. */
-export const PROVIDER_ADAPTERS = ['MANGAWY_STORAGE', 'LICENSED_ORIGIN'] as const;
+/** PARTNER_EMBED: the partner's own web player, shown inside Mangawy (official embed). */
+export const PROVIDER_ADAPTERS = ['MANGAWY_STORAGE', 'LICENSED_ORIGIN', 'PARTNER_EMBED'] as const;
 export type ProviderAdapterKey = (typeof PROVIDER_ADAPTERS)[number];
 export const CONTENT_TYPES = ['ANIME', 'EPISODE', 'MANGA', 'VOLUME', 'CHAPTER'] as const;
 export type ContentType = (typeof CONTENT_TYPES)[number];
@@ -13,7 +14,8 @@ export const LICENSE_STATUSES = ['PENDING', 'ACTIVE', 'EXPIRED', 'REVOKED'] as c
 export const ACCESS_TYPES = ['FREE', 'PREMIUM', 'PURCHASE', 'RESTRICTED'] as const;
 export type AccessType = (typeof ACCESS_TYPES)[number];
 export const GRANT_TYPES = ['PURCHASE', 'PROMOTION', 'ADMIN', 'SUBSCRIPTION'] as const;
-export const STREAM_PROTOCOLS = ['HLS', 'DASH', 'MP4', 'OTHER'] as const;
+/** EMBED: a partner's web player page, not a video file. */
+export const STREAM_PROTOCOLS = ['HLS', 'DASH', 'MP4', 'EMBED', 'OTHER'] as const;
 export type StreamProtocol = (typeof STREAM_PROTOCOLS)[number];
 export const SUBTITLE_FORMATS = ['SRT', 'VTT', 'ASS'] as const;
 export const STREAM_SESSION_STATUSES = ['ACTIVE', 'ENDED', 'EXPIRED', 'REVOKED'] as const;

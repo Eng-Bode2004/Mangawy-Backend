@@ -56,6 +56,8 @@ export async function playableEpisodeCounts(animeIds: string[]): Promise<Map<str
 }
 
 const withVideoCache = new TtlCache<string[]>(2);
+/** Forgets which titles have video (after a source is added or removed). */
+export const clearVideoAvailability = () => withVideoCache.clear();
 /** Ids of titles with at least one playable episode (cached for a minute). */
 export async function animeIdsWithVideo(): Promise<string[]> {
   return withVideoCache.wrap('ids', 60_000, async () => {

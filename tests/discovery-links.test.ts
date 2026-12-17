@@ -8,6 +8,7 @@
 //   the catalogue when no language model is configured.
 // AniList answers come from recorded responses. Requires ffmpeg.
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { framingProblem } from '../Modules/Content_Access_Services/Services/providers/partnerEmbed';
 import { createHash } from 'node:crypto';
 import { mkdir, readdir, readFile, rm } from 'node:fs/promises';
 import type { Server } from 'node:http';
@@ -177,6 +178,11 @@ function startOrigin() {
     async fetch(req) {
       const url = new URL(req.url);
       if (url.pathname === '/watch/page.html') return new Response('<html></html>', { headers: { 'content-type': 'text/html' } });
+      // Partner player pages: one meant for other sites, and pages that forbid framing.
+      const html = (headers: Record<string, string>) => new Response('<html><body>player</body></html>', { headers: { 'content-type': 'text/html; charset=utf-8', ...headers } });
+      if (url.pathname.startsWith('/embed/ok/')) return html({ 'content-security-policy': `default-src 'self'; frame-ancestors 'self' ${new URL(env.appUrl).origin} https://*.partner.example` });
+      if (url.pathname === '/embed/none') return html({ 'content-security-policy': "frame-ancestors 'none'" });
+      if (url.pathname === '/player/watch') return html({ 'x-frame-options': 'SAMEORIGIN' });
       const rel = url.pathname.replace(/^\/vod\d*\//, '');
       if (rel.includes('..')) return new Response('bad', { status: 400 });
       const file = Bun.file(path.join(hlsDir, rel));
@@ -422,6 +428,70 @@ describe('admin Anime page and video links', () => {
     const other = await api('POST', '/admin/import/uploads', { fileName: 'whatever-name.mkv', sizeBytes: 1024, episodeId: series.body.seasons[0].episodes[2]._id });
     expect(other.body.resumed).toBe(false);
     expect((await api('POST', '/admin/import/uploads', { fileName: 'x.mkv', sizeBytes: 10, episodeId: crypto.randomUUID() })).status).toBe(404);
+  });
+});
+
+describe('official embeds', () => {
+  test('framing rules are read like a browser reads them', () => {
+    const h = (o: Record<string, string>) => new Headers(o);
+    const site = ['https://mangawy.com'];
+    expect(framingProblem(h({}), site)).toBeNull();
+    expect(framingProblem(h({ 'x-frame-options': 'DENY' }), site)).toContain('X-Frame-Options');
+    expect(framingProblem(h({ 'content-security-policy': "frame-ancestors *" }), site)).toBeNull();
+    expect(framingProblem(h({ 'content-security-policy': "frame-ancestors https:" }), site)).toBeNull();
+    expect(framingProblem(h({ 'content-security-policy': "frame-ancestors https://*.mangawy.com" }), site)).not.toBeNull();
+    expect(framingProblem(h({ 'content-security-policy': "frame-ancestors https://*.mangawy.com" }), ['https://www.mangawy.com'])).toBeNull();
+    expect(framingProblem(h({ 'content-security-policy': "script-src 'self'; frame-ancestors 'self' mangawy.com" }), site)).toBeNull();
+    expect(framingProblem(h({ 'content-security-policy': "frame-ancestors 'self'" }), site)).toContain("'self'");
+    // CSP wins over X-Frame-Options, as in browsers.
+    expect(framingProblem(h({ 'x-frame-options': 'SAMEORIGIN', 'content-security-policy': 'frame-ancestors https://mangawy.com' }), site)).toBeNull();
+  });
+
+  test("a partner's player page plays through a session; watch pages and files are refused", async () => {
+    const detail = await api('GET', `/admin/catalog/anime/${await id("Frieren: Beyond Journey's End")}`);
+    const episodeId = detail.body.seasons[0].episodes[0]._id as string;
+    const host = `http://127.0.0.1:${origin!.port}`;
+    const embedUrl = `${host}/embed/ok/frieren-1?autoplay=1`;
+
+    const unconfirmed = await api('POST', `/admin/catalog/episodes/${episodeId}/embeds`, { url: embedUrl });
+    expect(unconfirmed.status).toBe(403);
+    expect(unconfirmed.body.error.details.reason).toBe('RIGHTS_NOT_CONFIRMED');
+    expect(unconfirmed.body.error.message).toContain('allows Mangawy to show its player');
+
+    const file = await api('POST', `/admin/catalog/episodes/${episodeId}/embeds`, { url: `${host}/vod/index.m3u8`, confirmRights: true });
+    expect(file.status).toBe(400);
+    expect(file.body.error.message).toContain('Add link');
+
+    const watchPage = await api('POST', `/admin/catalog/episodes/${episodeId}/embeds`, { url: `${host}/player/watch`, confirmRights: true, rightsReference: 'Partner embed terms 2026' });
+    expect(watchPage.status).toBe(400);
+    expect(watchPage.body.error.message).toContain('X-Frame-Options');
+    const none = await api('POST', `/admin/catalog/episodes/${episodeId}/embeds`, { url: `${host}/embed/none` });
+    expect(none.status).toBe(400);
+    expect(none.body.error.message).toContain("'none'");
+    // Refused pages are not kept as sources, and the episode stays off.
+    const before = await api('GET', `/admin/catalog/anime/${await id("Frieren: Beyond Journey's End")}`);
+    expect(before.body.seasons[0].episodes[0].assets.filter((a: Json) => a.is_active)).toEqual([]);
+
+    const added = await api('POST', `/admin/catalog/episodes/${episodeId}/embeds`, { url: embedUrl, languageCode: 'ja' });
+    expect(added.status).toBe(201);
+    expect(added.body).toMatchObject({ protocol: 'EMBED', playable: true, source: { name: 'Official embed: 127.0.0.1', host: '127.0.0.1' } });
+    const after = await api('GET', `/admin/catalog/anime/${await id("Frieren: Beyond Journey's End")}`);
+    expect(after.body.seasons[0].episodes[0].assets.find((a: Json) => a.is_active)).toMatchObject({ source: 'EMBED', protocol: 'EMBED', url: embedUrl });
+    const cards = await api('GET', '/catalog/anime?kind=series&available=true&lang=en', undefined, '');
+    expect(cards.body.items.find((i: Json) => i.title === "Frieren: Beyond Journey's End")?.playableEpisodes).toBe(1);
+
+    const reg = await api('POST', '/auth/register', { username: 'embed_viewer', email: 'embedviewer@example.com', password: 'correct-horse-9' }, '');
+    const play = await api('POST', '/stream/sessions', { episodeId }, reg.body.accessToken);
+    expect(play.status).toBe(201);
+    expect(play.body.source).toMatchObject({ protocol: 'EMBED', mimeType: 'text/html', url: embedUrl, provider: { name: 'Official embed: 127.0.0.1' } });
+    const refreshed = await api('POST', `/stream/sessions/${play.body.session.id}/refresh`, {}, reg.body.accessToken);
+    expect(refreshed.status).toBe(200);
+    expect(refreshed.body.source.url).toBe(embedUrl);
+
+    // Removing it takes the episode off again.
+    expect((await api('DELETE', `/admin/catalog/links/${added.body.assetId}`)).status).toBe(200);
+    const gone = await api('POST', '/stream/sessions', { episodeId }, reg.body.accessToken);
+    expect(gone.status).toBe(503);
   });
 });
 

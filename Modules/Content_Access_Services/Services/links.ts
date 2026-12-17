@@ -2,8 +2,8 @@
 // MP4) to an episode or movie. Links stay inside the licensed model: each host
 // is a LICENSED_ORIGIN source with an allow-list, and nothing plays until an
 // admin confirms Mangawy holds the rights for that source (recorded as its
-// distribution agreement). Embed pages and players are refused: only files
-// Mangawy's own player can play.
+// distribution agreement). "Add link" takes only files Mangawy's own player can
+// play; a partner's player page goes through "Official embed" (addEpisodeEmbed).
 import { AppError, notFound } from '../../../common/errors';
 import { assertSafeUrl } from '../../../common/safeFetch';
 import { env } from '../../../config/env';
@@ -24,20 +24,25 @@ export function linkProtocol(url: URL): LinkProtocol | null {
 }
 
 const linkSourceName = (host: string) => `Link source: ${host}`.slice(0, 150);
+const embedSourceName = (host: string) => `Official embed: ${host}`.slice(0, 150);
 
-/** The LICENSED_ORIGIN source for a host, created (switched off) the first time. */
-async function sourceFor(url: URL): Promise<IContentProvider> {
+/**
+ * The source for a host, created (switched off) the first time: LICENSED_ORIGIN
+ * for video links, PARTNER_EMBED for a partner's embedded player.
+ */
+async function sourceFor(url: URL, adapter: 'LICENSED_ORIGIN' | 'PARTNER_EMBED' = 'LICENSED_ORIGIN'): Promise<IContentProvider> {
   const host = url.hostname.toLowerCase();
-  const existing = await ContentProvider.findOne({ adapter: 'LICENSED_ORIGIN', 'configuration.allowed_hosts': host, 'configuration.origin_base_url': { $regex: `^https?://${host.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(:\\d+)?/?$`, $options: 'i' } }).lean();
+  const existing = await ContentProvider.findOne({ adapter, 'configuration.allowed_hosts': host, 'configuration.origin_base_url': { $regex: `^https?://${host.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(:\\d+)?/?$`, $options: 'i' } }).lean();
   if (existing) return existing;
+  const embed = adapter === 'PARTNER_EMBED';
   const created = await createProvider({
-    name: linkSourceName(host),
+    name: embed ? embedSourceName(host) : linkSourceName(host),
     provider_type: 'STREAMING',
-    adapter: 'LICENSED_ORIGIN',
+    adapter,
     website_url: `${url.protocol}//${url.host}`,
-    priority: 50,
-    // Health checks fetch the first linked video (site roots often answer 404).
-    configuration: { origin_base_url: `${url.protocol}//${url.host}/`, allowed_hosts: [host], protocols: ['HLS', 'DASH', 'MP4'], health_url: url.toString() },
+    priority: embed ? 30 : 50,
+    // Health checks fetch the first linked video or player (site roots often answer 404).
+    configuration: { origin_base_url: `${url.protocol}//${url.host}/`, allowed_hosts: [host], protocols: embed ? ['EMBED'] : ['HLS', 'DASH', 'MP4'], health_url: url.toString() },
   } as Parameters<typeof createProvider>[0]);
   return (await ContentProvider.findById((created as { _id?: string; id?: string })._id ?? (created as { id: string }).id).lean())!;
 }
@@ -84,6 +89,36 @@ async function makePlayable(providerId: string, episodeId: string, expiresAt: Da
   invalidateCatalogCache();
 }
 
+/** The source with a current streaming agreement (recorded from the admin's confirmation), switched on. */
+async function withRights(source: IContentProvider, url: URL, input: AddLinkInput, adminId: string, kind: 'link' | 'embed') {
+  if (!hasRights(source)) {
+    if (!input.confirmRights) {
+      const ask =
+        kind === 'embed'
+          ? `Confirm that ${url.hostname} allows Mangawy to show its player for this title first.`
+          : `Confirm that Mangawy has the rights to stream videos from ${url.hostname} first.`;
+      throw new AppError('FORBIDDEN', ask, { field: 'confirmRights', details: { reason: 'RIGHTS_NOT_CONFIRMED', host: url.hostname } });
+    }
+    const now = new Date();
+    await recordAgreement(
+      source._id,
+      {
+        reference: (input.rightsReference?.trim() || (kind === 'embed' ? `Embedding permission confirmed by an admin for ${url.hostname}` : `Confirmed by an admin for links from ${url.hostname}`)).slice(0, 255),
+        territories: ['WW'],
+        distribution_types: ['STREAMING'],
+        commercial_use: true,
+        starts_at: new Date(now.getTime() - 60_000),
+        expires_at: new Date(now.getTime() + 10 * 365 * 86400_000),
+        notes: kind === 'embed' ? 'Recorded from "Official embed" on the admin Anime page.' : 'Recorded from "Add link" on the admin Anime page.',
+      },
+      adminId,
+    );
+    source = (await ContentProvider.findById(source._id).lean())!;
+  }
+  if (!source.is_active) await setProviderActive(source._id, true);
+  return source;
+}
+
 export interface AddLinkInput {
   url: string;
   languageCode: string;
@@ -112,28 +147,7 @@ export async function addEpisodeLink(episodeId: string, input: AddLinkInput, adm
     throw new AppError('VALIDATION_FAILED', `This link cannot be used: ${(e as Error).message}.`, { field: 'url' });
   }
 
-  let source = await sourceFor(url);
-  if (!hasRights(source)) {
-    if (!input.confirmRights) {
-      throw new AppError('FORBIDDEN', `Confirm that Mangawy has the rights to stream videos from ${url.hostname} first.`, { field: 'confirmRights', details: { reason: 'RIGHTS_NOT_CONFIRMED', host: url.hostname } });
-    }
-    const now = new Date();
-    await recordAgreement(
-      source._id,
-      {
-        reference: (input.rightsReference?.trim() || `Confirmed by an admin for links from ${url.hostname}`).slice(0, 255),
-        territories: ['WW'],
-        distribution_types: ['STREAMING'],
-        commercial_use: true,
-        starts_at: new Date(now.getTime() - 60_000),
-        expires_at: new Date(now.getTime() + 10 * 365 * 86400_000),
-        notes: 'Recorded from "Add link" on the admin Anime page.',
-      },
-      adminId,
-    );
-    source = (await ContentProvider.findById(source._id).lean())!;
-  }
-  if (!source.is_active) await setProviderActive(source._id, true);
+  const source = await withRights(await sourceFor(url), url, input, adminId, 'link');
 
   const reference = `${url.pathname.replace(/^\/+/, '')}${url.search}`;
   const existing = await StreamingAsset.findOne({ provider_id: source._id, external_asset_reference: reference }).lean();
@@ -154,6 +168,55 @@ export async function addEpisodeLink(episodeId: string, input: AddLinkInput, adm
     playable: check.ok,
     problem: check.ok ? null : check.message,
   };
+}
+
+/**
+ * "Official embed": the partner's own player page for an episode, shown inside
+ * Mangawy (the website frames it, the app opens it in a web view). Accepted only
+ * when the partner's page allows other sites to show it.
+ */
+export async function addEpisodeEmbed(episodeId: string, input: AddLinkInput, adminId: string) {
+  const episode = await AnimeEpisode.findById(episodeId).lean();
+  if (!episode) throw notFound('Episode');
+  let url: URL;
+  try {
+    url = new URL(input.url.trim());
+  } catch {
+    throw new AppError('VALIDATION_FAILED', 'That is not a valid link.', { field: 'url' });
+  }
+  if (url.protocol !== 'https:' && !(env.streaming.allowPrivateOrigins && url.protocol === 'http:')) {
+    throw new AppError('VALIDATION_FAILED', 'Embed links must use https://.', { field: 'url' });
+  }
+  if (linkProtocol(url)) {
+    throw new AppError('VALIDATION_FAILED', 'This is a video file, not a player page. Use "Add link" for video files.', { field: 'url' });
+  }
+  url.hash = '';
+  try {
+    await assertSafeUrl(url.toString(), [url.hostname]);
+  } catch (e) {
+    throw new AppError('VALIDATION_FAILED', `This link cannot be used: ${(e as Error).message}.`, { field: 'url' });
+  }
+
+  const source = await withRights(await sourceFor(url, 'PARTNER_EMBED'), url, input, adminId, 'embed');
+  const reference = `${url.pathname.replace(/^\/+/, '')}${url.search}`;
+  const existing = await StreamingAsset.findOne({ provider_id: source._id, external_asset_reference: reference }).lean();
+  if (existing && existing.episode_id !== episodeId) {
+    const other = await AnimeEpisode.findById(existing.episode_id, { anime_id: 1, episode_number: 1 }).lean();
+    const title = other ? (await Anime.findById(other.anime_id, { title: 1 }).lean())?.title : null;
+    throw new AppError('CONFLICT', `This player is already used for ${title ? `"${title}" episode ${other!.episode_number}` : 'another episode'}.`, { field: 'url' });
+  }
+  const asset = existing ?? (await createExternalAsset({ episode_id: episodeId, provider_id: source._id, external_asset_reference: reference, protocol: 'EMBED', language_code: input.languageCode, priority: 30 }));
+  if (existing && !existing.is_active) await StreamingAsset.updateOne({ _id: existing._id }, { is_active: true, availability: 'UNKNOWN', consecutive_failures: 0 });
+
+  const check = await verifyAsset(asset._id);
+  if (!check.ok) {
+    // A page that cannot be shown is not kept as a source.
+    await StreamingAsset.updateOne({ _id: asset._id }, { is_active: false });
+    clearStreamingCaches();
+    throw new AppError('VALIDATION_FAILED', `This page cannot be shown inside Mangawy: ${check.message}`, { field: 'url', details: { reason: check.kind } });
+  }
+  await makePlayable(source._id, episodeId, source.agreement?.expires_at ?? new Date(Date.now() + 10 * 365 * 86400_000));
+  return { assetId: asset._id, protocol: 'EMBED' as const, source: { id: source._id, name: source.name, host: url.hostname }, playable: true, problem: null };
 }
 
 /** Removes a link (deactivates the asset; the source and its agreement stay). */
