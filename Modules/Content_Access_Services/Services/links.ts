@@ -213,7 +213,7 @@ export async function addEpisodeLink(
   }
 
   const source = await sourceFor(url);
-  const reference = `${url.pathname.replace(/^\/+/, '')}${url.search}`;
+  const reference = url.toString();
   const asset = await upsertAndPublish(
       episodeId,
       source,
@@ -263,10 +263,9 @@ export async function addEpisodeEmbed(
         { field: 'url' },
     );
   }
-  url.hash = '';
 
   const source = await sourceFor(url, 'PARTNER_EMBED');
-  const reference = `${url.pathname.replace(/^\/+/, '')}${url.search}`;
+  const reference = url.toString();
   const asset = await upsertAndPublish(
       episodeId,
       source,
