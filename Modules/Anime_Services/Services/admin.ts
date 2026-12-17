@@ -75,14 +75,23 @@ export async function adminAnime(id: string, apiBase = '') {
     publicMediaUrl(anime.banner_media_id, apiBase),
   ]);
   const state = new Map(states.episodes.map((e) => [e.id, e]));
+  // A pasted link is stored as a full URL; return it verbatim. A relative reference
+  // is still joined onto origin_base_url for older records.
   const linkUrl = (a: (typeof assets)[number]) => {
     const p = providers.get(a.provider_id);
     if ((p?.adapter !== 'LICENSED_ORIGIN' && p?.adapter !== 'PARTNER_EMBED') || !a.external_asset_reference) return null;
+    if (/^https?:\/\//i.test(a.external_asset_reference)) return a.external_asset_reference;
     try {
       return new URL(a.external_asset_reference, p.configuration?.origin_base_url ?? undefined).toString();
     } catch {
       return null;
     }
+  };
+  const sourceOf = (a: (typeof assets)[number]): 'LINK' | 'EMBED' | 'UPLOAD' => {
+    const p = providers.get(a.provider_id);
+    if (p?.adapter === 'LICENSED_ORIGIN') return 'LINK';
+    if (p?.adapter === 'PARTNER_EMBED') return 'EMBED';
+    return 'UPLOAD';
   };
   return {
     anime,
@@ -96,23 +105,23 @@ export async function adminAnime(id: string, apiBase = '') {
     seasons: seasons.map((s) => ({
       ...s,
       episodes: episodes
-        .filter((e) => e.anime_season_id === s._id)
-        .map((e) => ({
-          ...e,
-          videoState: state.get(e._id)?.state ?? 'MISSING_VIDEO',
-          uploadId: state.get(e._id)?.uploadId ?? null,
-          uploadError: state.get(e._id)?.uploadError ?? null,
-          assets: assets
-            .filter((a) => a.episode_id === e._id)
-            .map((a) => ({
-              ...a,
-              source: ({ LICENSED_ORIGIN: 'LINK', PARTNER_EMBED: 'EMBED' } as const)[providers.get(a.provider_id)?.adapter as 'LICENSED_ORIGIN'] ?? 'UPLOAD',
-              providerName: providers.get(a.provider_id)?.name ?? null,
-              providerActive: providers.get(a.provider_id)?.is_active ?? false,
-              url: linkUrl(a),
-            })),
-          subtitles: subs.filter((x) => x.episode_id === e._id).map((x) => x.language_code),
-        })),
+          .filter((e) => e.anime_season_id === s._id)
+          .map((e) => ({
+            ...e,
+            videoState: state.get(e._id)?.state ?? 'MISSING_VIDEO',
+            uploadId: state.get(e._id)?.uploadId ?? null,
+            uploadError: state.get(e._id)?.uploadError ?? null,
+            assets: assets
+                .filter((a) => a.episode_id === e._id)
+                .map((a) => ({
+                  ...a,
+                  source: sourceOf(a),
+                  providerName: providers.get(a.provider_id)?.name ?? null,
+                  providerActive: providers.get(a.provider_id)?.is_active ?? false,
+                  url: linkUrl(a),
+                })),
+            subtitles: subs.filter((x) => x.episode_id === e._id).map((x) => x.language_code),
+          })),
     })),
   };
 }
@@ -160,7 +169,7 @@ export async function listAdminAnime(q: AdminAnimeQuery, apiBase = '') {
   const ready = [...(await readyEpisodeIds())];
   // Per-title counts of playable episodes (few titles have video, so this stays small).
   const readyByAnime = new Map(
-    (await AnimeEpisode.aggregate<{ _id: string; n: number }>([{ $match: { _id: { $in: ready } } }, { $group: { _id: '$anime_id', n: { $sum: 1 } } }])).map((x) => [x._id, x.n]),
+      (await AnimeEpisode.aggregate<{ _id: string; n: number }>([{ $match: { _id: { $in: ready } } }, { $group: { _id: '$anime_id', n: { $sum: 1 } } }])).map((x) => [x._id, x.n]),
   );
   if (q.video) {
     const withVideo = [...readyByAnime.keys()];
@@ -211,7 +220,7 @@ export async function listAdminAnime(q: AdminAnimeQuery, apiBase = '') {
       all: Object.values(byFormat).reduce((a, b) => a + b, 0),
       movie: byFormat.MOVIE ?? 0,
       series: sum(SERIES_FORMATS),
-      other: sum(Object.keys(byFormat).filter((f) => f !== 'MOVIE' && !SERIES_FORMATS.includes(f as IAnime['format']))),
+      music: sum(Object.keys(byFormat).filter((f) => f !== 'MOVIE' && !SERIES_FORMATS.includes(f as IAnime['format']))),
       withVideo: readyByAnime.size,
       episodesWithVideo: ready.length,
     },

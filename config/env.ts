@@ -13,6 +13,29 @@ function required(name: string, devDefault: string): string {
 
 const list = (v: string | undefined) => (v ?? '').split(',').map((s) => s.trim()).filter(Boolean);
 
+export const SITE_ENVIRONMENTS = ['development', 'staging', 'production'] as const;
+export type SiteEnvironment = (typeof SITE_ENVIRONMENTS)[number];
+
+/** `https://mangawy.com/path` → `https://mangawy.com`; empty or invalid → null (invalid is reported at start-up). */
+function originOf(name: string, raw: string | undefined): string | null {
+  if (!raw?.trim()) return null;
+  try {
+    const u = new URL(raw.trim());
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') throw new Error('not http(s)');
+    return u.origin;
+  } catch {
+    console.warn(`[env] ${name} is not a valid site address (${raw}); it is ignored`);
+    return null;
+  }
+}
+
+function siteEnvironment(): SiteEnvironment {
+  const v = (process.env.SITE_ENVIRONMENT ?? '').trim().toLowerCase();
+  if ((SITE_ENVIRONMENTS as readonly string[]).includes(v)) return v as SiteEnvironment;
+  if (v) console.warn(`[env] SITE_ENVIRONMENT must be development, staging or production (got ${v})`);
+  return isProd ? 'production' : 'development';
+}
+
 export const env = {
   isProd,
   isTest: process.env.NODE_ENV === 'test',
@@ -20,6 +43,20 @@ export const env = {
   mongoUri: required('MONGODB_URI', 'mongodb://127.0.0.1:27017/mangawy'),
   /** Public URL of the website, used in email links. */
   appUrl: process.env.APP_URL ?? 'http://localhost:5181',
+  /**
+   * The website's address in each environment. Partners that limit which sites
+   * may show their player (CSP frame-ancestors) are checked against these; the
+   * current deployment plays an official embed only when its own address is allowed.
+   */
+  site: {
+    environment: siteEnvironment(),
+    origins: {
+      development: originOf('SITE_ORIGIN_DEVELOPMENT', process.env.SITE_ORIGIN_DEVELOPMENT ?? 'http://localhost:5181'),
+      staging: originOf('SITE_ORIGIN_STAGING', process.env.SITE_ORIGIN_STAGING),
+      // Production falls back to APP_URL so an existing deployment keeps its address.
+      production: originOf('SITE_ORIGIN_PRODUCTION', process.env.SITE_ORIGIN_PRODUCTION ?? (isProd ? process.env.APP_URL : undefined)),
+    } satisfies Record<SiteEnvironment, string | null>,
+  },
   corsOrigins: list(process.env.CORS_ORIGINS ?? 'http://localhost:5181,http://localhost:4173,http://localhost:5190'),
   /** Trust X-Forwarded-For from this many proxies (for client IPs in sessions). */
   trustProxy: Number(process.env.TRUST_PROXY ?? 0),

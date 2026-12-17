@@ -12,7 +12,7 @@ import { ExternalSource } from '../../Integrations_Services/Models';
 import { ANILIST_CAPABILITIES, aniListHealth, browseAniList, importFromAniList, searchAniList } from '../../Integrations_Services/Services/anilist';
 import { ANIME_FORMATS, ANIME_STATUSES, SEASONS, SOURCE_MATERIALS } from '../Models';
 import * as adminCatalog from '../Services/admin';
-import { animeDetails, listEpisodes, listGenres, listSeasons, searchAnime } from '../Services/catalog';
+import { animeDetails, listEpisodes, listGenres, listSeasons, searchAnime, TITLE_KIND_PARAMS, titleKindParam } from '../Services/catalog';
 import * as discovery from '../Services/discover';
 import { addEpisodeEmbed, addEpisodeLink, removeEpisodeLink } from '../../Content_Access_Services/Services/links';
 
@@ -27,58 +27,58 @@ export function catalogRouter() {
   const r = Router();
   r.use(rateLimit({ name: 'catalog', windowMs: 60_000, max: 240 }));
   r.get(
-    '/anime',
-    validate({
-      query: z.object({
-        q: z.string().trim().min(1).max(100).optional(),
-        kind: z.enum(['movie', 'series', 'other']).optional(),
-        available: z.enum(['true', 'false']).transform((v) => v === 'true').optional(),
-        genre: z.string().trim().max(120).optional(),
-        format: z.enum(ANIME_FORMATS).optional(),
-        status: z.enum(ANIME_STATUSES).optional(),
-        season: z.enum(SEASONS).optional(),
-        year: z.coerce.number().int().min(1900).max(2200).optional(),
-        sort: z.enum(['popular', 'score', 'newest', 'title']).default('popular'),
-        page: z.coerce.number().int().min(1).default(1),
-        limit: z.coerce.number().int().min(1).max(50).default(24),
-        lang,
+      '/anime',
+      validate({
+        query: z.object({
+          q: z.string().trim().min(1).max(100).optional(),
+          kind: z.enum(TITLE_KIND_PARAMS).transform(titleKindParam).optional(),
+          available: z.enum(['true', 'false']).transform((v) => v === 'true').optional(),
+          genre: z.string().trim().max(120).optional(),
+          format: z.enum(ANIME_FORMATS).optional(),
+          status: z.enum(ANIME_STATUSES).optional(),
+          season: z.enum(SEASONS).optional(),
+          year: z.coerce.number().int().min(1900).max(2200).optional(),
+          sort: z.enum(['popular', 'score', 'newest', 'title']).default('popular'),
+          page: z.coerce.number().int().min(1).default(1),
+          limit: z.coerce.number().int().min(1).max(50).default(24),
+          lang,
+        }),
       }),
-    }),
-    async (req, res) => res.json(await searchAnime(res.locals.query, apiBaseOf(req))),
+      async (req, res) => res.json(await searchAnime(res.locals.query, apiBaseOf(req))),
   );
   r.get('/genres', async (_req, res) => res.json({ items: await listGenres() }));
 
   // Advanced discovery: every filter narrows the same list.
   const csv = z
-    .string()
-    .trim()
-    .max(600)
-    .transform((v) => v.split(',').map((x) => x.trim()).filter(Boolean).slice(0, 10))
-    .optional();
+      .string()
+      .trim()
+      .max(600)
+      .transform((v) => v.split(',').map((x) => x.trim()).filter(Boolean).slice(0, 10))
+      .optional();
   const year = z.coerce.number().int().min(1900).max(2200).optional();
   r.get(
-    '/discover',
-    validate({
-      query: z.object({
-        kind: z.enum(['movie', 'series', 'other']).optional(),
-        available: z.enum(['true', 'false']).transform((v) => v === 'true').optional(),
-        q: z.string().trim().min(1).max(100).optional(),
-        character: z.string().trim().min(2).max(100).optional(),
-        voiceActor: z.string().trim().min(2).max(100).optional(),
-        studio: z.string().trim().min(2).max(100).optional(),
-        genres: csv,
-        themes: csv,
-        year,
-        yearFrom: year,
-        yearTo: year,
-        description: z.string().trim().min(3).max(400).optional(),
-        sort: z.enum(['relevance', 'popular', 'score', 'newest', 'title']).default('relevance'),
-        page: z.coerce.number().int().min(1).max(500).default(1),
-        limit: z.coerce.number().int().min(1).max(50).default(24),
-        lang,
+      '/discover',
+      validate({
+        query: z.object({
+          kind: z.enum(TITLE_KIND_PARAMS).transform(titleKindParam).optional(),
+          available: z.enum(['true', 'false']).transform((v) => v === 'true').optional(),
+          q: z.string().trim().min(1).max(100).optional(),
+          character: z.string().trim().min(2).max(100).optional(),
+          voiceActor: z.string().trim().min(2).max(100).optional(),
+          studio: z.string().trim().min(2).max(100).optional(),
+          genres: csv,
+          themes: csv,
+          year,
+          yearFrom: year,
+          yearTo: year,
+          description: z.string().trim().min(3).max(400).optional(),
+          sort: z.enum(['relevance', 'popular', 'score', 'newest', 'title']).default('relevance'),
+          page: z.coerce.number().int().min(1).max(500).default(1),
+          limit: z.coerce.number().int().min(1).max(50).default(24),
+          lang,
+        }),
       }),
-    }),
-    async (req, res) => res.json(await discovery.discover(res.locals.query, apiBaseOf(req))),
+      async (req, res) => res.json(await discovery.discover(res.locals.query, apiBaseOf(req))),
   );
   const suggestQ = validate({ query: z.object({ q: z.string().trim().min(2).max(100) }) });
   r.get('/discover/characters', suggestQ, async (_req, res) => res.json({ items: await discovery.characterSuggestions(res.locals.query.q) }));
@@ -88,17 +88,17 @@ export function catalogRouter() {
   r.get('/discover/years', async (_req, res) => res.json(await discovery.yearRange()));
   // Visual search: the image goes to trace.moe (limited monthly quota), so few per visitor.
   r.post(
-    '/discover/image',
-    rateLimit({ name: 'discover-image', windowMs: 3600_000, max: 20 }),
-    express.raw({ type: ['image/jpeg', 'image/png', 'image/webp', 'image/gif'], limit: 8 * 1024 * 1024 }),
-    validate({ query: z.object({ lang }) }),
-    async (req, res) => res.json(await discovery.searchByImage(Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0), req.get('content-type') ?? 'image/jpeg', res.locals.query.lang, apiBaseOf(req))),
+      '/discover/image',
+      rateLimit({ name: 'discover-image', windowMs: 3600_000, max: 20 }),
+      express.raw({ type: ['image/jpeg', 'image/png', 'image/webp', 'image/gif'], limit: 8 * 1024 * 1024 }),
+      validate({ query: z.object({ lang }) }),
+      async (req, res) => res.json(await discovery.searchByImage(Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0), req.get('content-type') ?? 'image/jpeg', res.locals.query.lang, apiBaseOf(req))),
   );
   r.get('/anime/:id/cast', validate({ params: idParams }), async (req, res) => res.json({ items: await discovery.animeCast(req.params.id as string) }));
   r.get('/anime/:id', validate({ params: idParams, query: z.object({ lang }) }), async (req, res) => res.json(await animeDetails(req.params.id as string, res.locals.query.lang, apiBaseOf(req))));
   r.get('/anime/:id/seasons', validate({ params: idParams }), async (req, res) => res.json({ items: await listSeasons(req.params.id as string) }));
   r.get('/anime/:id/episodes', validate({ params: idParams, query: z.object({ seasonId: uuid.optional(), lang }) }), async (req, res) =>
-    res.json({ items: await listEpisodes(req.params.id as string, res.locals.query.seasonId, res.locals.query.lang, apiBaseOf(req)) }),
+      res.json({ items: await listEpisodes(req.params.id as string, res.locals.query.seasonId, res.locals.query.lang, apiBaseOf(req)) }),
   );
   return r;
 }
@@ -147,63 +147,62 @@ export function adminCatalogRouter() {
   const who = (req: Request) => auth(req).userId;
 
   r.get(
-    '/anime',
-    validate({
-      query: z.object({
-        q: z.string().trim().max(100).optional(),
-        kind: z.enum(['movie', 'series', 'other']).optional(),
-        format: z.enum(ANIME_FORMATS).optional(),
-        status: z.enum(ANIME_STATUSES).optional(),
-        year: z.coerce.number().int().min(1900).max(2200).optional(),
-        video: z.enum(['none', 'some', 'complete']).optional(),
-        published: z.enum(['true', 'false']).transform((v) => v === 'true').optional(),
-        sort: z.enum(['popular', 'updated', 'title', 'newest', 'year']).default('popular'),
-        page: z.coerce.number().int().min(1).default(1),
-        limit: z.coerce.number().int().min(1).max(100).default(25),
+      '/anime',
+      validate({
+        query: z.object({
+          q: z.string().trim().max(100).optional(),
+          kind: z.enum(TITLE_KIND_PARAMS).transform(titleKindParam).optional(),
+          format: z.enum(ANIME_FORMATS).optional(),
+          status: z.enum(ANIME_STATUSES).optional(),
+          year: z.coerce.number().int().min(1900).max(2200).optional(),
+          video: z.enum(['none', 'some', 'complete']).optional(),
+          published: z.enum(['true', 'false']).transform((v) => v === 'true').optional(),
+          sort: z.enum(['popular', 'updated', 'title', 'newest', 'year']).default('popular'),
+          page: z.coerce.number().int().min(1).default(1),
+          limit: z.coerce.number().int().min(1).max(100).default(25),
+        }),
       }),
-    }),
-    async (req, res) => res.json(await adminCatalog.listAdminAnime(res.locals.query, apiBaseOf(req))),
+      async (req, res) => res.json(await adminCatalog.listAdminAnime(res.locals.query, apiBaseOf(req))),
   );
   r.get('/anime/:id', validate({ params: idParams }), async (req, res) => res.json(await adminCatalog.adminAnime(req.params.id as string, apiBaseOf(req))));
 
-  // Video links: a direct HLS / DASH / MP4 link for an episode or movie, from a source Mangawy has rights to.
+  // Video links: a pasted URL for an episode or movie. Any host is accepted;
+  // no rights confirmation is required. The URL is stored and published at once.
   r.post(
-    '/episodes/:id/links',
-    authorize('streaming:manage'),
-    authorize('licenses:manage'),
-    validate({
-      params: idParams,
-      body: z.object({
-        url: z.string().trim().min(8).max(2000),
-        languageCode: z.string().trim().toLowerCase().regex(/^[a-z]{2,3}$/).default('ja'),
-        confirmRights: z.boolean().default(false),
-        rightsReference: z.string().trim().max(255).optional(),
+      '/episodes/:id/links',
+      authorize('streaming:manage'),
+      validate({
+        params: idParams,
+        body: z.object({
+          url: z.string().trim().min(8).max(2000),
+          languageCode: z.string().trim().toLowerCase().regex(/^[a-z]{2,3}$/).default('ja'),
+          confirmRights: z.boolean().optional(),
+          rightsReference: z.string().trim().max(255).optional(),
+        }),
       }),
-    }),
-    async (req, res) => {
-      const out = await addEpisodeLink(req.params.id as string, req.body, who(req));
-      await audit(req, { action: 'catalog.episode_link_add', targetType: 'episode', targetId: req.params.id as string, details: { host: out.source.host, protocol: out.protocol, assetId: out.assetId, playable: out.playable, rightsConfirmed: req.body.confirmRights } });
-      res.status(201).json(out);
-    },
+      async (req, res) => {
+        const out = await addEpisodeLink(req.params.id as string, req.body, who(req));
+        await audit(req, { action: 'catalog.episode_link_add', targetType: 'episode', targetId: req.params.id as string, details: { host: out.source.host, protocol: out.protocol, assetId: out.assetId, playable: out.playable } });
+        res.status(201).json(out);
+      },
   );
   r.post(
-    '/episodes/:id/embeds',
-    authorize('streaming:manage'),
-    authorize('licenses:manage'),
-    validate({
-      params: idParams,
-      body: z.object({
-        url: z.string().trim().min(8).max(2000),
-        languageCode: z.string().trim().toLowerCase().regex(/^[a-z]{2,3}$/).default('ja'),
-        confirmRights: z.boolean().default(false),
-        rightsReference: z.string().trim().max(255).optional(),
+      '/episodes/:id/embeds',
+      authorize('streaming:manage'),
+      validate({
+        params: idParams,
+        body: z.object({
+          url: z.string().trim().min(8).max(2000),
+          languageCode: z.string().trim().toLowerCase().regex(/^[a-z]{2,3}$/).default('ja'),
+          confirmRights: z.boolean().optional(),
+          rightsReference: z.string().trim().max(255).optional(),
+        }),
       }),
-    }),
-    async (req, res) => {
-      const out = await addEpisodeEmbed(req.params.id as string, req.body, who(req));
-      await audit(req, { action: 'catalog.episode_embed_add', targetType: 'episode', targetId: req.params.id as string, details: { host: out.source.host, assetId: out.assetId, rightsConfirmed: req.body.confirmRights } });
-      res.status(201).json(out);
-    },
+      async (req, res) => {
+        const out = await addEpisodeEmbed(req.params.id as string, req.body, who(req));
+        await audit(req, { action: 'catalog.episode_embed_add', targetType: 'episode', targetId: req.params.id as string, details: { host: out.source.host, assetId: out.assetId } });
+        res.status(201).json(out);
+      },
   );
   r.delete('/links/:id', authorize('streaming:manage'), validate({ params: idParams }), async (req, res) => {
     const out = await removeEpisodeLink(req.params.id as string);
@@ -221,13 +220,13 @@ export function adminCatalogRouter() {
     res.json(after);
   });
   r.post(
-    '/anime/:id/seasons',
-    validate({ params: idParams, body: z.object({ season_number: z.number().int().min(0).max(1000), title: z.string().trim().max(255).nullable().optional(), start_date: date.nullable().optional(), end_date: date.nullable().optional(), episode_count: z.number().int().min(0).nullable().optional() }) }),
-    async (req, res) => {
-      const s = await adminCatalog.createSeason(req.params.id as string, req.body);
-      await audit(req, { action: 'catalog.season_create', targetType: 'anime_season', targetId: s._id, details: { anime: s.anime_id, number: s.season_number } });
-      res.status(201).json(s);
-    },
+      '/anime/:id/seasons',
+      validate({ params: idParams, body: z.object({ season_number: z.number().int().min(0).max(1000), title: z.string().trim().max(255).nullable().optional(), start_date: date.nullable().optional(), end_date: date.nullable().optional(), episode_count: z.number().int().min(0).nullable().optional() }) }),
+      async (req, res) => {
+        const s = await adminCatalog.createSeason(req.params.id as string, req.body);
+        await audit(req, { action: 'catalog.season_create', targetType: 'anime_season', targetId: s._id, details: { anime: s.anime_id, number: s.season_number } });
+        res.status(201).json(s);
+      },
   );
   r.post('/seasons/:id/episodes', validate({ params: idParams, body: episodeBody }), async (req, res) => {
     const e = await adminCatalog.createEpisode(req.params.id as string, req.body);
@@ -250,15 +249,15 @@ export function adminCatalogRouter() {
     });
   });
   r.get('/anilist/search', validate({ query: z.object({ q: z.string().trim().min(2).max(100), page: z.coerce.number().int().min(1).max(50).default(1) }) }), async (_req, res) =>
-    res.json(await searchAniList(res.locals.query.q, res.locals.query.page)),
+      res.json(await searchAniList(res.locals.query.q, res.locals.query.page)),
   );
   r.get(
-    '/anilist/browse',
-    validate({ query: z.object({ kind: z.enum(['TRENDING', 'POPULAR', 'UPCOMING', 'SEASONAL']).default('TRENDING'), season: z.enum(SEASONS).optional(), year: z.coerce.number().int().min(1950).max(2100).optional(), page: z.coerce.number().int().min(1).max(50).default(1) }) }),
-    async (_req, res) => {
-      const q = res.locals.query;
-      res.json(await browseAniList(q.kind, { season: q.season, year: q.year, page: q.page }));
-    },
+      '/anilist/browse',
+      validate({ query: z.object({ kind: z.enum(['TRENDING', 'POPULAR', 'UPCOMING', 'SEASONAL']).default('TRENDING'), season: z.enum(SEASONS).optional(), year: z.coerce.number().int().min(1950).max(2100).optional(), page: z.coerce.number().int().min(1).max(50).default(1) }) }),
+      async (_req, res) => {
+        const q = res.locals.query;
+        res.json(await browseAniList(q.kind, { season: q.season, year: q.year, page: q.page }));
+      },
   );
   r.post('/anilist/import', rateLimit({ name: 'anilist-import', windowMs: 60_000, max: 30 }), validate({ body: z.object({ anilistId: z.number().int().positive() }) }), async (req, res) => {
     const out = await importFromAniList(req.body.anilistId);

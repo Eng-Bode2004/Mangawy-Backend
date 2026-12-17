@@ -1,8 +1,8 @@
-// The streaming orchestrator: finds the authorized sources for an episode,
-// probes them through their provider adapters (with timeouts, retries,
-// circuit breakers and concurrency limits), ranks them, resolves the best one
-// into a short-lived playback session, refreshes and ends sessions, and falls
-// back to the next source when one fails.
+// The streaming orchestrator: finds the sources for an episode, probes them
+// through their provider adapters (with timeouts, retries, circuit breakers
+// and concurrency limits), ranks them, resolves the best one into a
+// short-lived playback session, refreshes and ends sessions, and falls back to
+// the next source when one fails.
 import { randomUUID } from 'node:crypto';
 import path from 'node:path/posix';
 import { env } from '../../../config/env';
@@ -79,31 +79,31 @@ export function resetProviderRuntime(providerId: string) {
  * cancellation. Failures are classified, counted and logged to application_errors.
  */
 export async function callProvider<T>(
-  p: IContentProvider,
-  op: string,
-  fn: (ctx: AdapterContext) => Promise<T>,
-  opts: { signal?: AbortSignal; retries?: number; meta?: Record<string, unknown>; userId?: string | null } = {},
+    p: IContentProvider,
+    op: string,
+    fn: (ctx: AdapterContext) => Promise<T>,
+    opts: { signal?: AbortSignal; retries?: number; meta?: Record<string, unknown>; userId?: string | null } = {},
 ): Promise<T> {
   const rt = runtime(p);
   const started = performance.now();
   const labels = { provider: p.name, op };
   try {
     const out = await rt.semaphore.use(
-      () =>
-        rt.breaker.run(
-          () =>
-            retry(
-              () =>
-                withTimeout(
-                  p.timeout_ms,
-                  (signal) => fn({ provider: p, signal, now: new Date() }).catch((e) => Promise.reject(classify(e))),
-                  opts.signal,
-                ).catch((e) => Promise.reject(classify(e))),
-              { retries: opts.retries ?? 1, baseMs: 150, isRetryable: (e) => e instanceof StreamError && e.retryable, signal: opts.signal },
+        () =>
+            rt.breaker.run(
+                () =>
+                    retry(
+                        () =>
+                            withTimeout(
+                                p.timeout_ms,
+                                (signal) => fn({ provider: p, signal, now: new Date() }).catch((e) => Promise.reject(classify(e))),
+                                opts.signal,
+                            ).catch((e) => Promise.reject(classify(e))),
+                        { retries: opts.retries ?? 1, baseMs: 150, isRetryable: (e) => e instanceof StreamError && e.retryable, signal: opts.signal },
+                    ),
+                (e) => classify(e).providerFault,
             ),
-          (e) => classify(e).providerFault,
-        ),
-      opts.signal,
+        opts.signal,
     );
     metrics.inc('provider_calls_total', { ...labels, outcome: 'ok' });
     metrics.observe('provider_call_ms', performance.now() - started, labels);
@@ -187,14 +187,14 @@ function scoreOf(p: IContentProvider, a: IStreamingAsset, probe: SourceProbe) {
   const rt = runtime(p).breaker.snapshot();
   const top = probe.qualities[0]?.height ?? 0;
   return (
-    PROTOCOL_SCORE[probe.protocol] +
-    Math.min(top, 2160) / 60 +
-    probe.qualities.length * 2 +
-    p.priority / 5 +
-    a.priority / 10 -
-    a.consecutive_failures * 8 -
-    (rt.state === 'HALF_OPEN' ? 10 : 0) +
-    (p.health.status === 'HEALTHY' ? 4 : p.health.status === 'DOWN' ? -20 : 0)
+      PROTOCOL_SCORE[probe.protocol] +
+      Math.min(top, 2160) / 60 +
+      probe.qualities.length * 2 +
+      p.priority / 5 +
+      a.priority / 10 -
+      a.consecutive_failures * 8 -
+      (rt.state === 'HALF_OPEN' ? 10 : 0) +
+      (p.health.status === 'HEALTHY' ? 4 : p.health.status === 'DOWN' ? -20 : 0)
   );
 }
 
@@ -242,37 +242,39 @@ export async function listSources(input: { userId: string; episodeId: string; co
   const unavailable: SourcesResult['unavailable'] = [];
 
   const probed = await Promise.all(
-    assets.map(async (a): Promise<SourceOption | null> => {
-      const p = providerById.get(a.provider_id);
-      const miss = (reason: UnavailableReason, message?: string) => {
-        unavailable.push({ assetId: a._id, providerName: p?.name ?? null, protocol: a.protocol, reason, message });
-        return null;
-      };
-      if (!p || !p.is_active) return miss('PROVIDER_INACTIVE');
-      const caps = adapterFor(p.adapter).capabilities(p);
-      if (!caps.sources || !caps.protocols.includes(a.protocol)) return miss('PROTOCOL_UNSUPPORTED');
-      const lic = await licenseFor(p, ctx.episode._id, ctx.anime._id, input.country, now);
-      if (!lic.ok) return miss(lic.problem);
-      try {
-        const probe = await probeAsset(p, a, a.media_asset_id ? (mediaById.get(a.media_asset_id) ?? null) : null, input.signal, input.userId);
-        return {
-          assetId: a._id,
-          provider: p,
-          asset: a,
-          media: a.media_asset_id ? (mediaById.get(a.media_asset_id) ?? null) : null,
-          license: lic.license,
-          protocol: probe.protocol,
-          qualities: probe.qualities,
-          audioLanguages: probe.audioLanguages,
-          manifestSubtitleLanguages: probe.manifestSubtitleLanguages,
-          score: scoreOf(p, a, probe),
+      assets.map(async (a): Promise<SourceOption | null> => {
+        const p = providerById.get(a.provider_id);
+        const miss = (reason: UnavailableReason, message?: string) => {
+          unavailable.push({ assetId: a._id, providerName: p?.name ?? null, protocol: a.protocol, reason, message });
+          return null;
         };
-      } catch (e) {
-        const se = classify(e);
-        if (se.kind === 'CANCELLED') throw se;
-        return miss(se.kind, se.message);
-      }
-    }),
+        if (!p || !p.is_active) return miss('PROVIDER_INACTIVE');
+        const caps = adapterFor(p.adapter).capabilities(p);
+        if (!caps.sources || !caps.protocols.includes(a.protocol)) return miss('PROTOCOL_UNSUPPORTED');
+        // A license row is used for territory/country gating when present, but a
+        // missing license no longer hides the source: a pasted link plays as-is.
+        const lic = await licenseFor(p, ctx.episode._id, ctx.anime._id, input.country, now);
+        const license = lic.ok ? lic.license : null;
+        try {
+          const probe = await probeAsset(p, a, a.media_asset_id ? (mediaById.get(a.media_asset_id) ?? null) : null, input.signal, input.userId);
+          return {
+            assetId: a._id,
+            provider: p,
+            asset: a,
+            media: a.media_asset_id ? (mediaById.get(a.media_asset_id) ?? null) : null,
+            license: license as IContentLicense,
+            protocol: probe.protocol,
+            qualities: probe.qualities,
+            audioLanguages: probe.audioLanguages,
+            manifestSubtitleLanguages: probe.manifestSubtitleLanguages,
+            score: scoreOf(p, a, probe),
+          };
+        } catch (e) {
+          const se = classify(e);
+          if (se.kind === 'CANCELLED') throw se;
+          return miss(se.kind, se.message);
+        }
+      }),
   );
   const sources = probed.filter((s): s is SourceOption => !!s).sort((a, b) => b.score - a.score);
   return { ...ctx, access, country: input.country, sources, unavailable };
@@ -318,7 +320,12 @@ export interface PlaybackInput {
 const minDate = (...ds: Date[]) => new Date(Math.min(...ds.map((d) => d.getTime())));
 
 function urlExpiry(now: Date, option: { license: IContentLicense; provider: IContentProvider }) {
-  return minDate(new Date(now.getTime() + env.streaming.urlMaxAgeSeconds * 1000), option.license.ends_at, option.provider.agreement!.expires_at);
+  const caps = [
+    new Date(now.getTime() + env.streaming.urlMaxAgeSeconds * 1000),
+    option.license?.ends_at ?? new Date(now.getTime() + 10 * 365 * 86400_000),
+    option.provider.agreement?.expires_at ?? new Date(now.getTime() + 10 * 365 * 86400_000),
+  ];
+  return minDate(...caps);
 }
 
 async function enforceSessionLimit(userId: string, now: Date) {
@@ -421,10 +428,10 @@ export async function createPlaybackSession(input: PlaybackInput): Promise<Playb
     const urlExpiresAt = urlExpiry(now, option);
     try {
       const resolved = await callProvider(
-        option.provider,
-        'resolve',
-        (actx) => adapterFor(option.provider.adapter).resolve(actx, option.asset, option.media, { sessionId, expiresAt: urlExpiresAt, apiBase: input.apiBase }),
-        { signal: input.signal, userId: input.userId, meta: { asset_id: option.assetId, episode_id: input.episodeId } },
+          option.provider,
+          'resolve',
+          (actx) => adapterFor(option.provider.adapter).resolve(actx, option.asset, option.media, { sessionId, expiresAt: urlExpiresAt, apiBase: input.apiBase }),
+          { signal: input.signal, userId: input.userId, meta: { asset_id: option.assetId, episode_id: input.episodeId } },
       );
       if (resolved.expiresAt.getTime() <= Date.now() + 5000) throw new StreamError('EXPIRED', 'The provider returned an already-expired URL');
       await enforceSessionLimit(input.userId, now);
@@ -438,7 +445,7 @@ export async function createPlaybackSession(input: PlaybackInput): Promise<Playb
         expires_at: minDate(new Date(now.getTime() + env.streaming.sessionTtlSeconds * 1000), urlExpiresAt),
         status: 'ACTIVE',
         provider_id: option.provider._id,
-        license_id: option.license._id,
+        license_id: option.license?._id ?? null,
         access_type: access.accessType,
         access_rule_id: access.ruleId,
         grant_id: access.grantId,
@@ -456,7 +463,7 @@ export async function createPlaybackSession(input: PlaybackInput): Promise<Playb
         entityId: sessionId,
         actorType: 'USER',
         actorId: input.userId,
-        newValues: { episode_id: input.episodeId, asset_id: option.assetId, provider_id: option.provider._id, license_id: option.license._id, license_reference: option.license.license_reference, access_type: access.accessType, country: input.country, fallback_attempts: attempts.length },
+        newValues: { episode_id: input.episodeId, asset_id: option.assetId, provider_id: option.provider._id, license_id: option.license?._id ?? null, license_reference: option.license?.license_reference ?? null, access_type: access.accessType, country: input.country, fallback_attempts: attempts.length },
       });
       log.info('playback session created', { sessionId, episodeId: input.episodeId, provider: option.provider.name, protocol: option.protocol, attempts: attempts.length });
       return playbackInfo(session.toObject(), resolved, option, ctx, input.apiBase);
@@ -491,8 +498,8 @@ async function revoke(s: InstanceType<typeof StreamingSession>, reason: string) 
  * until its hard expiry nears, then a fresh one is issued.
  */
 export async function refreshPlaybackSession(
-  input: { userId: string; sessionId: string; country: string | null; apiBase: string; signal?: AbortSignal },
-  mode: 'refresh' | 'read' = 'refresh',
+    input: { userId: string; sessionId: string; country: string | null; apiBase: string; signal?: AbortSignal },
+    mode: 'refresh' | 'read' = 'refresh',
 ): Promise<PlaybackInfo> {
   const s = await ownedSession(input.userId, input.sessionId);
   const now = new Date();
@@ -519,10 +526,10 @@ export async function refreshPlaybackSession(
   const ttlMs = env.streaming.sessionTtlSeconds * 1000;
   if (mode === 'refresh' && s.url_expires_at.getTime() - now.getTime() < ttlMs) s.url_expires_at = urlExpiry(now, option);
   const resolved = await callProvider(
-    option.provider,
-    'resolve',
-    (actx) => adapterFor(option.provider.adapter).resolve(actx, option.asset, option.media, { sessionId: s._id, expiresAt: s.url_expires_at, apiBase: input.apiBase }),
-    { signal: input.signal, userId: input.userId, meta: { asset_id: option.assetId, session_id: s._id } },
+      option.provider,
+      'resolve',
+      (actx) => adapterFor(option.provider.adapter).resolve(actx, option.asset, option.media, { sessionId: s._id, expiresAt: s.url_expires_at, apiBase: input.apiBase }),
+      { signal: input.signal, userId: input.userId, meta: { asset_id: option.assetId, session_id: s._id } },
   ).catch(async (e) => {
     await revoke(s, `RESOLVE_${classify(e).kind}`);
     throw new AppError('SESSION_EXPIRED', 'This source stopped working. Start playback again.', { details: { reason: classify(e).kind } });
@@ -589,14 +596,14 @@ export async function checkProviderHealth(providerId: string) {
   let result: { ok: boolean; latencyMs: number; message: string };
   try {
     result = await callProvider(
-      p,
-      'health',
-      async (ctx) => {
-        const r = await adapter.health(ctx);
-        if (!r.ok) throw new StreamError('UNAVAILABLE', r.message);
-        return r;
-      },
-      { retries: 0 },
+        p,
+        'health',
+        async (ctx) => {
+          const r = await adapter.health(ctx);
+          if (!r.ok) throw new StreamError('UNAVAILABLE', r.message);
+          return r;
+        },
+        { retries: 0 },
     );
   } catch (e) {
     result = { ok: false, latencyMs: 0, message: classify(e).message };

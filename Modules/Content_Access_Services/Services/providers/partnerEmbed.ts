@@ -1,22 +1,28 @@
-// PARTNER_EMBED: a licensed partner lets Mangawy show its own web player
-// (an "official embed", like a YouTube embed) for an episode. Mangawy never
-// touches the video itself: the website frames the partner's player and the
-// app opens it in a web view, so the partner keeps its player, ads and
-// protection.
-//
-// An embed is only accepted when the partner's site itself allows other sites
-// to show it (X-Frame-Options / CSP frame-ancestors): ordinary watch pages
-// forbid that, so they are refused with a clear message.
-import { env } from '../../../../config/env';
-import { assertSafeUrl, hostAllowed, safeFetch } from '../../../../common/safeFetch';
-import type { IContentProvider } from '../../Models';
+// PARTNER_EMBED: a partner's own player page for an episode, shown inside
+// Mangawy (the website frames it, the app opens it in a web view). The URL is
+// stored and resolved as-is — no framing-policy gate, no allow-list check on
+// playback. The browser still enforces the partner's own X-Frame-Options /
+// CSP frame-ancestors when it tries to frame the page, so a site that forbids
+// framing will render blank; the website's EmbedPlayer shows an "open in new
+// tab" fallback for that case.
+import { env, SITE_ENVIRONMENTS, type SiteEnvironment } from '../../../../config/env';
+import { hostAllowed, safeFetch, type SafeResponse } from '../../../../common/safeFetch';
+import { StreamingAsset, type EmbedStatus, type IContentProvider, type IEmbedCheck } from '../../Models';
 import { assetUrl } from './licensedOrigin';
-import { StreamError, type AdapterContext, type StreamingProviderAdapter } from './types';
+import { classify, StreamError, type AdapterContext, type StreamingProviderAdapter } from './types';
 
 const allowed = (p: IContentProvider) => p.configuration?.allowed_hosts ?? [];
 
-/** Origins the embed is shown on: the website (APP_URL). */
-export const embeddingOrigins = () => [new URL(env.appUrl).origin];
+/** Mangawy's website address in every configured environment (SITE_ORIGIN_*). */
+export function siteOrigins(): { environment: SiteEnvironment; origin: string }[] {
+  return SITE_ENVIRONMENTS.flatMap((environment) => {
+    const origin = env.site.origins[environment];
+    return origin ? [{ environment, origin }] : [];
+  });
+}
+
+/** The address viewers of this deployment load the player from, or null when it is not configured. */
+export const currentSiteOrigin = () => env.site.origins[env.site.environment];
 
 /** Does one frame-ancestors source expression allow `origin`? */
 function sourceAllows(source: string, origin: URL): boolean {
@@ -36,24 +42,113 @@ function sourceAllows(source: string, origin: URL): boolean {
   return true;
 }
 
-/** Why the partner page may not be shown inside Mangawy's pages, or null when it may. */
-export function framingProblem(headers: Headers, origins: string[]): string | null {
+/** Who the partner's page lets show it in a frame, as its response headers state it. */
+export interface FramingPolicy {
+  source: 'CSP' | 'X_FRAME_OPTIONS' | 'NONE';
+  /** As the partner states them: frame-ancestors sources, ['*'] when it sets no rule, [] when no site may. */
+  allowedDomains: string[];
+  /** The rule names no other site at all ('none', 'self' only, DENY, SAMEORIGIN). */
+  blocksEveryOtherSite: boolean;
+  allows(origin: string): boolean;
+  /** How the rule appears in the headers, for messages. */
+  stated: string;
+}
+
+export function framingPolicy(headers: Headers): FramingPolicy {
   const csp = headers.get('content-security-policy') ?? '';
   const directive = csp
-    .split(/[;,]/)
-    .map((d) => d.trim())
-    .find((d) => /^frame-ancestors(\s|$)/i.test(d));
+      .split(/[;,]/)
+      .map((d) => d.trim())
+      .find((d) => /^frame-ancestors(\s|$)/i.test(d));
   if (directive) {
-    // CSP frame-ancestors overrides X-Frame-Options in every current browser.
-    const sources = directive.split(/\s+/).slice(1);
-    const blocked = origins.filter((o) => !sources.some((src) => sourceAllows(src, new URL(o))));
-    return blocked.length ? `The partner's site only lets these sites show its player: ${sources.join(' ') || "'none'"}. Ask the partner to allow ${blocked.join(', ')}.` : null;
+    const sources = directive.split(/\s+/).slice(1).filter(Boolean);
+    const named = sources.filter((x) => !["'none'", "'self'"].includes(x.toLowerCase()));
+    return {
+      source: 'CSP',
+      allowedDomains: named,
+      blocksEveryOtherSite: !named.length,
+      allows: (o) => sources.some((src) => sourceAllows(src, new URL(o))),
+      stated: `Content-Security-Policy: frame-ancestors ${sources.join(' ') || "'none'"}`,
+    };
   }
   const xfo = headers.get('x-frame-options')?.trim().toUpperCase();
   if (xfo === 'DENY' || xfo === 'SAMEORIGIN') {
-    return "The partner's site does not allow its player to be shown on other sites (X-Frame-Options). Use the embed link the partner gives for other sites.";
+    return { source: 'X_FRAME_OPTIONS', allowedDomains: [], blocksEveryOtherSite: true, allows: () => false, stated: `X-Frame-Options: ${xfo}` };
   }
-  return null;
+  return { source: 'NONE', allowedDomains: ['*'], blocksEveryOtherSite: false, allows: () => true, stated: 'no framing rule' };
+}
+
+/** Why the partner page may not be shown inside Mangawy's pages at `origins`, or null when it may. */
+export function framingProblem(headers: Headers, origins: string[]): string | null {
+  const policy = framingPolicy(headers);
+  const blocked = origins.filter((o) => !policy.allows(o));
+  if (!blocked.length) return null;
+  if (policy.source === 'X_FRAME_OPTIONS') {
+    return `The partner's site does not allow its player to be shown on other sites (${policy.stated}). Use the embed link the partner gives for other sites.`;
+  }
+  if (policy.blocksEveryOtherSite) {
+    return `The partner's page may not be shown on any other site (${policy.stated}). Ask the partner for its embed player link, or to allow ${blocked.join(', ')}.`;
+  }
+  return `The partner's site only lets these sites show its player: ${policy.allowedDomains.join(' ')}. Ask the partner to allow ${blocked.join(', ')}.`;
+}
+
+/** What the partner must send so Mangawy's sites may show its player. */
+export function partnerHeaderFor(origins = siteOrigins().map((o) => o.origin)) {
+  return `Content-Security-Policy: frame-ancestors 'self' ${origins.join(' ')}`;
+}
+
+/** Turns the partner's answer into the stored check. Never changes or works around the partner's rule. */
+export function evaluateEmbed(res: Pick<SafeResponse, 'status' | 'contentType' | 'headers'> | { error: string }, now = new Date()): IEmbedCheck {
+  const origins = siteOrigins();
+  const current = currentSiteOrigin();
+  const base = { checked_at: now, http_status: null as number | null, url_valid: null as boolean | null, policy_source: null as IEmbedCheck['policy_source'], allowed_domains: [] as string[] };
+  const done = (status: EmbedStatus, message: string, extra: Partial<IEmbedCheck> = {}, policy?: FramingPolicy): IEmbedCheck => ({
+    ...base,
+    ...extra,
+    origins: origins.map((o) => ({ ...o, allowed: policy ? policy.allows(o.origin) : false })),
+    status,
+    message,
+  });
+  if ('error' in res) return done('UNREACHABLE', `Mangawy could not read the partner's page: ${res.error}.`);
+
+  const policy = framingPolicy(res.headers);
+  const stated = { http_status: res.status, policy_source: policy.source, allowed_domains: policy.allowedDomains };
+  if (res.status < 200 || res.status >= 300) {
+    return done(
+        'UNREACHABLE',
+        `The partner's page answered HTTP ${res.status} to Mangawy's check (a bot shield, a login or a region block can do this), so the player cannot be verified. The partner must let Mangawy's server read the embed page.` +
+        (policy.blocksEveryOtherSite ? ` That answer also forbids every other site from showing it (${policy.stated}).` : ''),
+        stated,
+        policy,
+    );
+  }
+  if (!res.contentType.includes('text/html')) {
+    return done('INVALID_PAGE', `The embed link must open the partner's player page (it answered ${res.contentType || 'without a content type'}). For video files use "Add link".`, { ...stated, url_valid: false }, policy);
+  }
+  const page = { ...stated, url_valid: true };
+  if (!current) {
+    return done('AWAITING_PARTNER', `Mangawy's own address for ${env.site.environment} is not set (SITE_ORIGIN_${env.site.environment.toUpperCase()}), so the partner's rule cannot be checked.`, page, policy);
+  }
+  if (policy.allows(current)) {
+    const others = origins.filter((o) => !policy.allows(o.origin)).map((o) => `${o.environment} (${o.origin})`);
+    return done('AUTHORIZED', `The partner allows ${current} to show its player.${others.length ? ` Not yet allowed: ${others.join(', ')}.` : ''}`, page, policy);
+  }
+  if (policy.blocksEveryOtherSite) {
+    return done('NOT_EMBEDDABLE', `The partner's page may not be shown on any other site (${policy.stated}). The partner has to give an embed player link, or allow Mangawy's sites with: ${partnerHeaderFor()}`, page, policy);
+  }
+  return done('AWAITING_PARTNER', `The partner only lets ${policy.allowedDomains.join(' ')} show its player. It has to add ${current} (and Mangawy's other sites) with: ${partnerHeaderFor()}`, page, policy);
+}
+
+/** Reads the partner's page (no redirects, size-capped) and evaluates who may show it. */
+export async function inspectEmbed(url: string, allowedHosts: readonly string[], signal: AbortSignal): Promise<IEmbedCheck> {
+  try {
+    const res = await safeFetch(url, { allowedHosts, signal, maxBytes: 256 * 1024, headers: { accept: 'text/html' }, anyStatus: true });
+    return evaluateEmbed(res);
+  } catch (e) {
+    const se = classify(e);
+    if (se.kind === 'CANCELLED') throw se;
+    return evaluateEmbed({ error: se.message });
+  }
 }
 
 export const partnerEmbedAdapter: StreamingProviderAdapter = {
@@ -84,13 +179,12 @@ export const partnerEmbedAdapter: StreamingProviderAdapter = {
     else {
       try {
         const u = new URL(raw);
-        if (u.protocol !== 'https:' && !(env.streaming.allowPrivateOrigins && u.protocol === 'http:')) problems.push('origin_base_url must be HTTPS');
+        if (u.protocol !== 'https:' && u.protocol !== 'http:') problems.push('origin_base_url must be a valid URL');
         if (!hostAllowed(u.hostname, allowed(p))) problems.push('origin_base_url host must be in allowed_hosts');
       } catch {
         problems.push('origin_base_url is not a valid URL');
       }
     }
-    if (!allowed(p).length) problems.push('allowed_hosts must list the partner hosts');
     return problems;
   },
 
@@ -111,12 +205,11 @@ export const partnerEmbedAdapter: StreamingProviderAdapter = {
     const p = ctx.provider;
     if (!asset.external_asset_reference) throw new StreamError('MISCONFIGURED', 'Asset has no external_asset_reference');
     const url = assetUrl(p, asset.external_asset_reference);
-    const res = await safeFetch(url.toString(), { allowedHosts: allowed(p), signal: ctx.signal, maxBytes: 256 * 1024, headers: { accept: 'text/html' } });
-    if (!res.contentType.includes('text/html')) {
-      throw new StreamError('INVALID_ASSET', `The embed link must open the partner's player page (it answered ${res.contentType || 'without a content type'}). For video files use "Add link".`);
-    }
-    const problem = framingProblem(res.headers, embeddingOrigins());
-    if (problem) throw new StreamError('INVALID_ASSET', problem);
+    // No framing-policy gate: the stored URL is accepted as-is. The browser
+    // enforces the partner's own X-Frame-Options / CSP frame-ancestors when it
+    // tries to frame the page, and the website shows a fallback link if it does.
+    const check = await inspectEmbed(url.toString(), allowed(p), ctx.signal).catch(() => null);
+    if (check) await StreamingAsset.updateOne({ _id: asset._id }, { embed_check: check });
     return { protocol: 'EMBED', qualities: [], audioLanguages: [asset.language_code], manifestSubtitleLanguages: [] };
   },
 
@@ -124,7 +217,7 @@ export const partnerEmbedAdapter: StreamingProviderAdapter = {
     const p = ctx.provider;
     if (!asset.external_asset_reference) throw new StreamError('MISCONFIGURED', 'Asset has no external_asset_reference');
     const url = assetUrl(p, asset.external_asset_reference);
-    await assertSafeUrl(url.toString(), allowed(p));
+    // No allow-list check on playback: return the stored embed URL directly.
     return { url: url.toString(), protocol: 'EMBED', mimeType: 'text/html', expiresAt: req.expiresAt };
   },
 };

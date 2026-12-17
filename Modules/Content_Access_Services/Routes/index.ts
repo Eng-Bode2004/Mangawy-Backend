@@ -80,8 +80,8 @@ export function streamRouter() {
       anime: { id: result.anime._id, title: result.anime.title },
       country: result.country,
       access: result.access.allowed
-        ? { allowed: true, type: result.access.accessType }
-        : { allowed: false, type: result.access.accessType, reason: result.access.reason, message: result.access.message, minimumPlanId: result.access.minimumPlanId },
+          ? { allowed: true, type: result.access.accessType }
+          : { allowed: false, type: result.access.accessType, reason: result.access.reason, message: result.access.message, minimumPlanId: result.access.minimumPlanId },
       sources: result.sources.map((s) => ({
         assetId: s.assetId,
         provider: { id: s.provider._id, name: s.provider.name },
@@ -91,20 +91,20 @@ export function streamRouter() {
         audioLanguages: s.audioLanguages.map((code) => ({ code, label: languageLabel(code) })),
         capabilities: adapterFor(s.provider.adapter).capabilities(s.provider),
         rank: Math.round(s.score),
-        licenseEndsAt: s.license.ends_at,
+        licenseEndsAt: s.license?.ends_at ?? null,
       })),
       unavailable: result.unavailable.map(({ assetId, providerName, protocol, reason }) => ({ assetId, providerName, protocol, reason })),
     });
   });
 
   r.post(
-    '/sessions',
-    sessionLimit,
-    validate({ body: z.object({ episodeId: uuid, assetId: uuid.optional(), audioLanguage: lang.optional() }) }),
-    async (req, res) => {
-      const info = await createPlaybackSession({ ...playbackContext(req), ...req.body, signal: abortOnClose(req, res) });
-      res.status(201).json(info);
-    },
+      '/sessions',
+      sessionLimit,
+      validate({ body: z.object({ episodeId: uuid, assetId: uuid.optional(), audioLanguage: lang.optional() }) }),
+      async (req, res) => {
+        const info = await createPlaybackSession({ ...playbackContext(req), ...req.body, signal: abortOnClose(req, res) });
+        res.status(201).json(info);
+      },
   );
 
   r.get('/sessions/:id', refreshLimit, validate({ params: idParams }), async (req, res) => {
@@ -126,13 +126,13 @@ export function streamRouter() {
   });
 
   r.post(
-    '/sessions/:id/fallback',
-    sessionLimit,
-    validate({ params: idParams, body: z.object({ reason: z.string().trim().min(1).max(300) }) }),
-    async (req, res) => {
-      const info = await fallbackPlayback({ ...playbackContext(req), episodeId: '', sessionId: req.params.id as string, reason: req.body.reason, signal: abortOnClose(req, res) });
-      res.status(201).json(info);
-    },
+      '/sessions/:id/fallback',
+      sessionLimit,
+      validate({ params: idParams, body: z.object({ reason: z.string().trim().min(1).max(300) }) }),
+      async (req, res) => {
+        const info = await fallbackPlayback({ ...playbackContext(req), episodeId: '', sessionId: req.params.id as string, reason: req.body.reason, signal: abortOnClose(req, res) });
+        res.status(201).json(info);
+      },
   );
 
   r.post('/sessions/:id/end', validate({ params: idParams, body: z.object({ reason: z.string().trim().max(100).optional() }) }), async (req, res) => {
@@ -277,16 +277,16 @@ export function mediaRouter() {
 // ── /admin/streaming ─────────────────────────────────────────────────────
 
 const providerConfig = z
-  .object({
-    origin_base_url: z.url().optional(),
-    allowed_hosts: z.array(z.string().trim().toLowerCase().regex(/^\.?[a-z0-9.-]+(:\d+)?$/)).max(20).optional(),
-    health_url: z.url().optional(),
-    url_signing: z.enum(['NONE', 'HMAC_QUERY']).optional(),
-    secret_env: z.string().regex(/^[A-Z][A-Z0-9_]{2,63}$/).optional(),
-    languages: z.array(lang).max(20).optional(),
-    protocols: z.array(z.enum(['HLS', 'DASH', 'MP4'])).max(3).optional(),
-  })
-  .strict();
+    .object({
+      origin_base_url: z.url().optional(),
+      allowed_hosts: z.array(z.string().trim().toLowerCase().regex(/^\.?[a-z0-9.-]+(:\d+)?$/)).max(20).optional(),
+      health_url: z.url().optional(),
+      url_signing: z.enum(['NONE', 'HMAC_QUERY']).optional(),
+      secret_env: z.string().regex(/^[A-Z][A-Z0-9_]{2,63}$/).optional(),
+      languages: z.array(lang).max(20).optional(),
+      protocols: z.array(z.enum(['HLS', 'DASH', 'MP4'])).max(3).optional(),
+    })
+    .strict();
 
 const providerBody = z.object({
   name: z.string().trim().min(2).max(255),
@@ -361,7 +361,7 @@ export function adminStreamingRouter() {
   r.get('/metrics', streaming, async (_req, res) => res.json(streamingMetrics()));
 
   r.get('/licenses', licenses, validate({ query: z.object({ providerId: uuid.optional(), contentId: uuid.optional(), status: z.enum(['PENDING', 'ACTIVE', 'EXPIRED', 'REVOKED']).optional(), ...page }) }), async (_req, res) =>
-    res.json(await admin.listLicenses(res.locals.query)),
+      res.json(await admin.listLicenses(res.locals.query)),
   );
   r.post('/licenses', licenses, validate({ body: licenseBody }), async (req, res) => {
     const l = await admin.createLicense(req.body);
@@ -369,14 +369,14 @@ export function adminStreamingRouter() {
     res.status(201).json(l);
   });
   r.patch(
-    '/licenses/:id',
-    licenses,
-    validate({ params: idParams, body: licenseBody.pick({ territory_codes: true, starts_at: true, ends_at: true, license_reference: true }).partial().extend({ status: z.enum(['PENDING', 'ACTIVE', 'EXPIRED', 'REVOKED']).optional() }) }),
-    async (req, res) => {
-      const { after } = await admin.updateLicense(req.params.id as string, req.body);
-      await audit(req, { action: 'streaming.license_update', targetType: 'content_license', targetId: after._id, details: req.body });
-      res.json(after);
-    },
+      '/licenses/:id',
+      licenses,
+      validate({ params: idParams, body: licenseBody.pick({ territory_codes: true, starts_at: true, ends_at: true, license_reference: true }).partial().extend({ status: z.enum(['PENDING', 'ACTIVE', 'EXPIRED', 'REVOKED']).optional() }) }),
+      async (req, res) => {
+        const { after } = await admin.updateLicense(req.params.id as string, req.body);
+        await audit(req, { action: 'streaming.license_update', targetType: 'content_license', targetId: after._id, details: req.body });
+        res.json(after);
+      },
   );
   r.post('/licenses/:id/revoke', licenses, validate({ params: idParams }), async (req, res) => {
     const { after } = await admin.updateLicense(req.params.id as string, { status: 'REVOKED' });
@@ -387,14 +387,14 @@ export function adminStreamingRouter() {
 
   r.get('/episodes/:id/assets', streaming, validate({ params: idParams }), async (req, res) => res.json(await admin.listAssets(req.params.id as string)));
   r.post(
-    '/assets',
-    streaming,
-    validate({ body: z.object({ episode_id: uuid, provider_id: uuid, external_asset_reference: z.string().trim().min(1).max(2048), protocol: z.enum(['HLS', 'DASH', 'MP4', 'EMBED']), language_code: lang, resolution: z.string().max(20).nullable().optional(), priority: z.number().int().min(0).max(100).optional() }) }),
-    async (req, res) => {
-      const a = await admin.createExternalAsset(req.body);
-      await audit(req, { action: 'streaming.asset_create', targetType: 'streaming_asset', targetId: a._id, details: { episode: a.episode_id, provider: a.provider_id, protocol: a.protocol } });
-      res.status(201).json(a);
-    },
+      '/assets',
+      streaming,
+      validate({ body: z.object({ episode_id: uuid, provider_id: uuid, external_asset_reference: z.string().trim().min(1).max(2048), protocol: z.enum(['HLS', 'DASH', 'MP4', 'EMBED']), language_code: lang, resolution: z.string().max(20).nullable().optional(), priority: z.number().int().min(0).max(100).optional() }) }),
+      async (req, res) => {
+        const a = await admin.createExternalAsset(req.body);
+        await audit(req, { action: 'streaming.asset_create', targetType: 'streaming_asset', targetId: a._id, details: { episode: a.episode_id, provider: a.provider_id, protocol: a.protocol } });
+        res.status(201).json(a);
+      },
   );
   r.patch('/assets/:id', streaming, validate({ params: idParams, body: z.object({ is_active: z.boolean().optional(), priority: z.number().int().min(0).max(100).optional() }) }), async (req, res) => {
     const { after } = await admin.updateAsset(req.params.id as string, req.body);
@@ -404,14 +404,14 @@ export function adminStreamingRouter() {
   r.post('/assets/:id/verify', streaming, validate({ params: idParams }), async (req, res) => res.json(await verifyAsset(req.params.id as string)));
 
   r.post(
-    '/episodes/:id/subtitles',
-    streaming,
-    validate({ params: idParams, body: z.object({ language_code: lang, content: z.string().min(10).max(1_000_000), filename: z.string().max(255).optional(), is_default: z.boolean().optional(), is_official: z.boolean().optional() }) }),
-    async (req, res) => {
-      const s = await ingestSubtitle({ episodeId: req.params.id as string, content: req.body.content, filename: req.body.filename, languageCode: req.body.language_code, isDefault: req.body.is_default, isOfficial: req.body.is_official, uploadedBy: adminId(req) });
-      await audit(req, { action: 'streaming.subtitle_upload', targetType: 'subtitle', targetId: s._id, details: { episode: s.episode_id, language: s.language_code } });
-      res.status(201).json(s);
-    },
+      '/episodes/:id/subtitles',
+      streaming,
+      validate({ params: idParams, body: z.object({ language_code: lang, content: z.string().min(10).max(1_000_000), filename: z.string().max(255).optional(), is_default: z.boolean().optional(), is_official: z.boolean().optional() }) }),
+      async (req, res) => {
+        const s = await ingestSubtitle({ episodeId: req.params.id as string, content: req.body.content, filename: req.body.filename, languageCode: req.body.language_code, isDefault: req.body.is_default, isOfficial: req.body.is_official, uploadedBy: adminId(req) });
+        await audit(req, { action: 'streaming.subtitle_upload', targetType: 'subtitle', targetId: s._id, details: { episode: s.episode_id, language: s.language_code } });
+        res.status(201).json(s);
+      },
   );
   r.delete('/subtitles/:id', streaming, validate({ params: idParams }), async (req, res) => {
     const s = await admin.deleteSubtitle(req.params.id as string);
@@ -421,14 +421,14 @@ export function adminStreamingRouter() {
 
   r.get('/rules', licenses, validate({ query: z.object({ contentId: uuid.optional() }) }), async (_req, res) => res.json({ items: await admin.listRules(res.locals.query.contentId) }));
   r.post(
-    '/rules',
-    licenses,
-    validate({ body: z.object({ content_type: z.enum(CONTENT_TYPES), content_id: uuid, access_type: z.enum(ACCESS_TYPES), minimum_plan_id: uuid.nullable().optional(), available_from: date.nullable().optional(), available_until: date.nullable().optional() }) }),
-    async (req, res) => {
-      const rule = await admin.createRule(req.body);
-      await audit(req, { action: 'streaming.rule_create', targetType: 'content_access_rule', targetId: rule._id, details: { content: `${rule.content_type}:${rule.content_id}`, access: rule.access_type } });
-      res.status(201).json(rule);
-    },
+      '/rules',
+      licenses,
+      validate({ body: z.object({ content_type: z.enum(CONTENT_TYPES), content_id: uuid, access_type: z.enum(ACCESS_TYPES), minimum_plan_id: uuid.nullable().optional(), available_from: date.nullable().optional(), available_until: date.nullable().optional() }) }),
+      async (req, res) => {
+        const rule = await admin.createRule(req.body);
+        await audit(req, { action: 'streaming.rule_create', targetType: 'content_access_rule', targetId: rule._id, details: { content: `${rule.content_type}:${rule.content_id}`, access: rule.access_type } });
+        res.status(201).json(rule);
+      },
   );
   r.patch('/rules/:id', licenses, validate({ params: idParams, body: z.object({ is_active: z.boolean().optional(), available_from: date.nullable().optional(), available_until: date.nullable().optional(), minimum_plan_id: uuid.nullable().optional() }) }), async (req, res) => {
     const { after } = await admin.updateRule(req.params.id as string, req.body);
@@ -448,14 +448,14 @@ export function adminStreamingRouter() {
 
   r.get('/mappings', streaming, validate({ query: z.object({ internalId: uuid.optional(), sourceId: uuid.optional() }) }), async (_req, res) => res.json(await admin.listMappings(res.locals.query)));
   r.post(
-    '/mappings',
-    streaming,
-    validate({ body: z.object({ source_id: uuid, content_type: z.enum(MAPPED_CONTENT_TYPES), internal_content_id: uuid, external_id: z.string().trim().min(1).max(255), external_url: z.url().nullable().optional() }) }),
-    async (req, res) => {
-      const m = await admin.createMapping(req.body);
-      await audit(req, { action: 'streaming.mapping_create', targetType: 'external_content_id', targetId: m._id, details: { source: m.source_id, external: m.external_id } });
-      res.status(201).json(m);
-    },
+      '/mappings',
+      streaming,
+      validate({ body: z.object({ source_id: uuid, content_type: z.enum(MAPPED_CONTENT_TYPES), internal_content_id: uuid, external_id: z.string().trim().min(1).max(255), external_url: z.url().nullable().optional() }) }),
+      async (req, res) => {
+        const m = await admin.createMapping(req.body);
+        await audit(req, { action: 'streaming.mapping_create', targetType: 'external_content_id', targetId: m._id, details: { source: m.source_id, external: m.external_id } });
+        res.status(201).json(m);
+      },
   );
   r.delete('/mappings/:id', streaming, validate({ params: idParams }), async (req, res) => {
     const m = await admin.deleteMapping(req.params.id as string);
@@ -465,14 +465,14 @@ export function adminStreamingRouter() {
 
   r.get('/plans', licenses, async (_req, res) => res.json({ items: await admin.listPlans() }));
   r.post(
-    '/plans',
-    licenses,
-    validate({ body: z.object({ name: z.string().trim().min(2).max(100), description: z.string().max(2000).nullable().optional(), billing_interval: z.enum(['MONTHLY', 'QUARTERLY', 'YEARLY']), price_amount_minor: z.number().int().min(0), currency_code: z.string().length(3), trial_days: z.number().int().min(0).max(365).optional(), tier: z.number().int().min(0).max(100) }) }),
-    async (req, res) => {
-      const p = await admin.createPlan(req.body);
-      await audit(req, { action: 'subscription.plan_create', targetType: 'subscription_plan', targetId: p._id, details: { name: p.name } });
-      res.status(201).json(p);
-    },
+      '/plans',
+      licenses,
+      validate({ body: z.object({ name: z.string().trim().min(2).max(100), description: z.string().max(2000).nullable().optional(), billing_interval: z.enum(['MONTHLY', 'QUARTERLY', 'YEARLY']), price_amount_minor: z.number().int().min(0), currency_code: z.string().length(3), trial_days: z.number().int().min(0).max(365).optional(), tier: z.number().int().min(0).max(100) }) }),
+      async (req, res) => {
+        const p = await admin.createPlan(req.body);
+        await audit(req, { action: 'subscription.plan_create', targetType: 'subscription_plan', targetId: p._id, details: { name: p.name } });
+        res.status(201).json(p);
+      },
   );
   r.post('/subscriptions', licenses, validate({ body: z.object({ user_id: uuid, plan_id: uuid, days: z.number().int().min(1).max(3660) }) }), async (req, res) => {
     const s = await admin.grantSubscription(req.body);

@@ -1,10 +1,10 @@
-// LICENSED_ORIGIN: a rights holder streams from its own HTTPS origin/CDN.
-// The asset's external_asset_reference is a path under the provider's
-// origin_base_url; every URL must stay on the provider's allowed hosts.
-// Optional HMAC URL signing uses a secret read from the environment.
+// LICENSED_ORIGIN: a rights holder streams from its own origin/CDN. The asset's
+// external_asset_reference is either a full http(s) URL stored verbatim or a
+// path relative to the provider's origin_base_url. No allow-list check on
+// playback. Optional HMAC URL signing uses a secret read from the environment.
 import { createHmac } from 'node:crypto';
 import { env } from '../../../../config/env';
-import { assertSafeUrl, hostAllowed, safeFetch } from '../../../../common/safeFetch';
+import { hostAllowed, safeFetch } from '../../../../common/safeFetch';
 import { MIME_TYPES, inspectSource } from '../../../Media_Services/Services/manifests';
 import type { IContentProvider, IStreamingAsset } from '../../Models';
 import { StreamError, type AdapterContext, type StreamingProviderAdapter } from './types';
@@ -12,8 +12,7 @@ import { StreamError, type AdapterContext, type StreamingProviderAdapter } from 
 function baseUrl(p: IContentProvider): URL {
   const raw = p.configuration?.origin_base_url;
   if (!raw) throw new StreamError('MISCONFIGURED', 'origin_base_url is not set');
-  const u = new URL(raw.endsWith('/') ? raw : `${raw}/`);
-  return u;
+  return new URL(raw.endsWith('/') ? raw : `${raw}/`);
 }
 
 function secretOf(p: IContentProvider): string | null {
@@ -24,14 +23,27 @@ function secretOf(p: IContentProvider): string | null {
   return secret;
 }
 
-/** The asset URL, refusing absolute or protocol-relative references that leave the origin. */
+/**
+ * The asset URL. A reference that starts with http(s):// is used verbatim
+ * (stored by "Add link" as a pasted full URL). Anything else is joined onto
+ * origin_base_url and must stay under it. No host allow-list check.
+ */
 export function assetUrl(p: IContentProvider, reference: string): URL {
+  if (/^https?:\/\//i.test(reference)) {
+    try {
+      return new URL(reference);
+    } catch {
+      throw new StreamError('UNSAFE_URL', 'external_asset_reference is not a valid URL');
+    }
+  }
   if (/^[a-z][a-z0-9+.-]*:/i.test(reference) || reference.startsWith('//') || reference.includes('\\')) {
-    throw new StreamError('UNSAFE_URL', 'external_asset_reference must be a path relative to the origin');
+    throw new StreamError('UNSAFE_URL', 'external_asset_reference must be an http(s) URL or a path relative to the origin');
   }
   const base = baseUrl(p);
   const url = new URL(reference.replace(/^\/+/, ''), base);
-  if (url.host !== base.host || !url.pathname.startsWith(base.pathname)) throw new StreamError('UNSAFE_URL', 'Reference escapes the origin');
+  if (url.host !== base.host || !url.pathname.startsWith(base.pathname)) {
+    throw new StreamError('UNSAFE_URL', 'Reference escapes the origin');
+  }
   return url;
 }
 
@@ -59,7 +71,6 @@ export const licensedOriginAdapter: StreamingProviderAdapter = {
       episodes: false,
       sources: true,
       resolve: true,
-      // Subtitles come from Mangawy's subtitle table or the manifest; qualities from the manifest.
       subtitles: true,
       qualities: true,
       skipTimes: true,
@@ -76,18 +87,9 @@ export const licensedOriginAdapter: StreamingProviderAdapter = {
     else {
       try {
         const u = new URL(raw);
-        if (u.protocol !== 'https:' && !(env.streaming.allowPrivateOrigins && u.protocol === 'http:')) problems.push('origin_base_url must be HTTPS');
-        if (!hostAllowed(u.hostname, allowed(p))) problems.push('origin_base_url host must be in allowed_hosts');
+        if (u.protocol !== 'https:' && u.protocol !== 'http:') problems.push('origin_base_url must be a valid URL');
       } catch {
         problems.push('origin_base_url is not a valid URL');
-      }
-    }
-    if (!allowed(p).length) problems.push('allowed_hosts must list the provider hosts');
-    if (p.configuration?.health_url) {
-      try {
-        if (!hostAllowed(new URL(p.configuration.health_url).hostname, allowed(p))) problems.push('health_url host must be in allowed_hosts');
-      } catch {
-        problems.push('health_url is not a valid URL');
       }
     }
     if ((p.configuration?.url_signing ?? 'NONE') === 'HMAC_QUERY') {
@@ -133,7 +135,7 @@ export const licensedOriginAdapter: StreamingProviderAdapter = {
     const p = ctx.provider;
     if (!asset.external_asset_reference) throw new StreamError('MISCONFIGURED', 'Asset has no external_asset_reference');
     const url = signUrl(assetUrl(p, asset.external_asset_reference), secretOf(p), req.expiresAt);
-    await assertSafeUrl(url, allowed(p));
-    return { url, protocol: asset.protocol, mimeType: MIME_TYPES[asset.protocol], expiresAt: req.expiresAt };
+    // No allow-list check on playback: return the resolved URL directly.
+    return { url: url.toString(), protocol: asset.protocol, mimeType: MIME_TYPES[asset.protocol], expiresAt: req.expiresAt };
   },
 };

@@ -6,10 +6,13 @@ import { ContentProvider, StreamingAsset } from '../../Content_Access_Services/M
 import { arabicTitleOf } from './arabicTitles';
 import { Anime, AnimeEpisode, AnimeEpisodeTranslation, AnimeGenre, AnimeSeason, AnimeTranslation, Genre, type IAnime } from '../Models';
 
-/** How the website and app list titles: films, shows, and the rest (music videos). */
-export type TitleKind = 'movie' | 'series' | 'other';
+/** How the website and app list titles: films, shows (TV, OVA, ONA, specials) and music videos. */
+export type TitleKind = 'movie' | 'series' | 'music';
+/** Accepted in requests; 'other' is the old name of 'music', kept for older app builds. */
+export const TITLE_KIND_PARAMS = ['movie', 'series', 'music', 'other'] as const;
+export const titleKindParam = (k: (typeof TITLE_KIND_PARAMS)[number]): TitleKind => (k === 'other' ? 'music' : k);
 export const SERIES_FORMATS: IAnime['format'][] = ['TV', 'OVA', 'ONA', 'SPECIAL'];
-export const kindOf = (format: IAnime['format']): TitleKind => (format === 'MOVIE' ? 'movie' : SERIES_FORMATS.includes(format) ? 'series' : 'other');
+export const kindOf = (format: IAnime['format']): TitleKind => (format === 'MOVIE' ? 'movie' : SERIES_FORMATS.includes(format) ? 'series' : 'music');
 /** Anime filter for a kind. */
 export const kindFilter = (kind: TitleKind) => (kind === 'movie' ? { format: 'MOVIE' } : kind === 'series' ? { format: { $in: SERIES_FORMATS } } : { format: { $nin: ['MOVIE', ...SERIES_FORMATS] } });
 

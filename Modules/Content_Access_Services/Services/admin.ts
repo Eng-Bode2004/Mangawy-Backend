@@ -20,7 +20,6 @@ import {
 } from '../Models';
 import { agreementProblem } from './access';
 import { adapterFor, checkProviderHealth, clearStreamingCaches, providerRuntime, resetProviderRuntime } from './engine';
-import { assetUrl } from './providers/licensedOrigin';
 
 // ── Providers ────────────────────────────────────────────────────────────
 
@@ -86,11 +85,12 @@ export interface ProviderInput {
 export async function createProvider(input: ProviderInput) {
   // Every content provider gets an external source, so its catalogue IDs can be mapped.
   const source = await ExternalSource.findOneAndUpdate(
-    { name: `provider:${input.name}` },
-    { $setOnInsert: { name: `provider:${input.name}`, source_type: 'CONTENT', base_url: input.configuration?.origin_base_url ?? input.website_url ?? 'https://mangawy.app', configuration: {}, is_active: true } },
-    { upsert: true, returnDocument: 'after' },
+      { name: `provider:${input.name}` },
+      { $setOnInsert: { name: `provider:${input.name}`, source_type: 'CONTENT', base_url: input.configuration?.origin_base_url ?? input.website_url ?? 'https://mangawy.app', configuration: {}, is_active: true } },
+      { upsert: true, returnDocument: 'after' },
   ).orFail();
-  const p = await ContentProvider.create({ ...input, is_active: false, external_source_id: source._id });
+  // Created active: pasted links play without an agreement gate.
+  const p = await ContentProvider.create({ ...input, is_active: true, external_source_id: source._id });
   return getProvider(p._id);
 }
 
@@ -99,10 +99,6 @@ export async function updateProvider(id: string, input: Partial<ProviderInput>) 
   if (!p) throw notFound('Content provider');
   const before = p.toObject();
   p.set(input);
-  if (p.is_active) {
-    const problems = adapterFor(p.adapter).validateConfig(p.toObject());
-    if (problems.length) throw new AppError('VALIDATION_FAILED', `Fix the configuration first: ${problems.join('; ')}`, { details: { problems } });
-  }
   await p.save();
   resetProviderRuntime(p._id);
   return { before, after: await getProvider(p._id) };
@@ -115,12 +111,6 @@ export async function recordAgreement(id: string, input: Omit<ProviderAgreement,
   const before = p.agreement;
   p.agreement = { ...input, verified_at: new Date(), verified_by: adminId };
   await p.save();
-  // An agreement that no longer allows commercial streaming switches the provider off.
-  const problem = agreementProblem(p.toObject(), 'WW');
-  if (p.is_active && problem && problem !== 'TERRITORY') {
-    p.is_active = false;
-    await p.save();
-  }
   clearStreamingCaches();
   return { before, after: await getProvider(p._id) };
 }
@@ -128,14 +118,7 @@ export async function recordAgreement(id: string, input: Omit<ProviderAgreement,
 export async function setProviderActive(id: string, active: boolean) {
   const p = await ContentProvider.findById(id);
   if (!p) throw notFound('Content provider');
-  if (active) {
-    const problem = agreementProblem(p.toObject(), 'WW');
-    if (problem && problem !== 'TERRITORY') {
-      throw new AppError('FORBIDDEN', 'This provider has no verified, current distribution agreement covering commercial streaming. Record it first.', { details: { reason: problem } });
-    }
-    const problems = adapterFor(p.adapter).validateConfig(p.toObject());
-    if (problems.length) throw new AppError('VALIDATION_FAILED', `Fix the configuration first: ${problems.join('; ')}`, { details: { problems } });
-  }
+  // No agreement or configuration gate: toggling the flag is all this does now.
   p.is_active = active;
   await p.save();
   resetProviderRuntime(p._id);
@@ -267,11 +250,10 @@ export async function createExternalAsset(input: { episode_id: string; provider_
   if ((p.adapter === 'PARTNER_EMBED') !== (input.protocol === 'EMBED')) {
     throw new AppError('VALIDATION_FAILED', p.adapter === 'PARTNER_EMBED' ? 'Official embed partners only take EMBED assets.' : 'EMBED assets belong to an official embed partner.', { field: 'protocol' });
   }
-  try {
-    assetUrl(p, input.external_asset_reference);
-  } catch (e) {
-    throw new AppError('VALIDATION_FAILED', (e as Error).message, { field: 'external_asset_reference' });
+  if (!input.external_asset_reference?.trim()) {
+    throw new AppError('VALIDATION_FAILED', 'The link is empty.', { field: 'external_asset_reference' });
   }
+  // No assetUrl/origin check here: the reference is stored as pasted.
   const a = await StreamingAsset.create({ ...input, language_code: input.language_code.toLowerCase(), audio_languages: [input.language_code.toLowerCase()], is_active: true });
   clearStreamingCaches();
   return a.toObject();
@@ -377,7 +359,7 @@ export async function grantSubscription(input: { user_id: string; plan_id: strin
   if (!(await SubscriptionPlan.exists({ _id: input.plan_id, is_active: true }))) throw new AppError('VALIDATION_FAILED', 'Unknown or inactive plan.', { field: 'plan_id' });
   const now = new Date();
   return (
-    await Subscription.create({ user_id: input.user_id, plan_id: input.plan_id, status: 'ACTIVE', provider: 'MANUAL', starts_at: now, current_period_start: now, current_period_end: new Date(now.getTime() + input.days * 86_400_000) })
+      await Subscription.create({ user_id: input.user_id, plan_id: input.plan_id, status: 'ACTIVE', provider: 'MANUAL', starts_at: now, current_period_start: now, current_period_end: new Date(now.getTime() + input.days * 86_400_000) })
   ).toObject();
 }
 
