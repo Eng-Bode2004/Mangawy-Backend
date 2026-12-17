@@ -389,7 +389,7 @@ export function adminStreamingRouter() {
   r.post(
     '/assets',
     streaming,
-    validate({ body: z.object({ episode_id: uuid, provider_id: uuid, external_asset_reference: z.string().trim().min(1).max(255), protocol: z.enum(['HLS', 'DASH', 'MP4', 'EMBED']), language_code: lang, resolution: z.string().max(20).nullable().optional(), priority: z.number().int().min(0).max(100).optional() }) }),
+    validate({ body: z.object({ episode_id: uuid, provider_id: uuid, external_asset_reference: z.string().trim().min(1).max(2048), protocol: z.enum(['HLS', 'DASH', 'MP4', 'EMBED']), language_code: lang, resolution: z.string().max(20).nullable().optional(), priority: z.number().int().min(0).max(100).optional() }) }),
     async (req, res) => {
       const a = await admin.createExternalAsset(req.body);
       await audit(req, { action: 'streaming.asset_create', targetType: 'streaming_asset', targetId: a._id, details: { episode: a.episode_id, provider: a.provider_id, protocol: a.protocol } });

@@ -451,7 +451,9 @@ describe('official embeds', () => {
     const detail = await api('GET', `/admin/catalog/anime/${await id("Frieren: Beyond Journey's End")}`);
     const episodeId = detail.body.seasons[0].episodes[0]._id as string;
     const host = `http://127.0.0.1:${origin!.port}`;
-    const embedUrl = `${host}/embed/ok/frieren-1?autoplay=1`;
+    // Signed partner links can be long: a 450-character token must fit.
+    const embedUrl = `${host}/embed/ok/frieren-1?t=${'AbFUfPzX7igM5JfgbE1T'.repeat(23)}&autoplay=1`;
+    expect(embedUrl.length).toBeGreaterThan(470);
 
     const unconfirmed = await api('POST', `/admin/catalog/episodes/${episodeId}/embeds`, { url: embedUrl });
     expect(unconfirmed.status).toBe(403);

@@ -245,7 +245,8 @@ const streamingAssetSchema = new Schema<IStreamingAsset>(
     provider_id: ref('ContentProvider'),
     // Unique (partial) index below; no plain index.
     media_asset_id: { type: String, ref: 'MediaAsset', default: null },
-    external_asset_reference: { type: String, maxlength: 255, default: null },
+    // Path + query of the partner's URL; signed embed links carry long tokens.
+    external_asset_reference: { type: String, maxlength: 2048, default: null },
     protocol: { type: String, enum: STREAM_PROTOCOLS, required: true },
     resolution: { type: String, maxlength: 20, default: null },
     language_code: { type: String, required: true, lowercase: true, maxlength: 10 },
