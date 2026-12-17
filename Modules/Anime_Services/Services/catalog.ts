@@ -32,7 +32,7 @@ const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const SORTS: Record<CatalogQuery['sort'], Record<string, 1 | -1>> = {
   popular: { popularity_score: -1, _id: 1 },
   score: { average_score: -1, popularity_score: -1, _id: 1 },
-  newest: { start_date: -1, _id: 1 },
+  newest: { season_year: -1, start_date: -1, _id: 1 },
   title: { title: 1, _id: 1 },
 };
 
