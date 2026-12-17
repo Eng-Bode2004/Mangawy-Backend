@@ -25,6 +25,8 @@ export const profileDto = (p: Doc | null) =>
     countryCode: (p.country_code ?? null) as string | null,
     profileVisibility: p.profile_visibility as string,
     websiteUrl: (p.website_url ?? null) as string | null,
+    gender: (p.gender ?? null) as string | null,
+    favoriteLanguage: (p.favorite_language ?? null) as string | null,
     updatedAt: iso(p.updated_at),
   };
 

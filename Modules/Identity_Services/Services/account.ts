@@ -38,6 +38,8 @@ export interface ProfilePatch {
   countryCode?: string | null;
   profileVisibility?: 'PUBLIC' | 'PRIVATE';
   websiteUrl?: string | null;
+  gender?: 'MALE' | 'FEMALE' | 'UNSPECIFIED' | null;
+  favoriteLanguage?: string | null;
 }
 
 export async function updateProfile(userId: string, patch: ProfilePatch) {
@@ -49,6 +51,8 @@ export async function updateProfile(userId: string, patch: ProfilePatch) {
   if (patch.countryCode !== undefined) set.country_code = patch.countryCode?.toUpperCase() ?? null;
   if (patch.profileVisibility !== undefined) set.profile_visibility = patch.profileVisibility;
   if (patch.websiteUrl !== undefined) set.website_url = patch.websiteUrl;
+  if (patch.gender !== undefined) set.gender = patch.gender;
+  if (patch.favoriteLanguage !== undefined) set.favorite_language = patch.favoriteLanguage?.toLowerCase() ?? null;
   const profile = await UserProfile.findOneAndUpdate({ user_id: userId }, { $set: set }, { returnDocument: 'after', runValidators: true }).lean();
   if (!profile) throw notFound('Profile');
   return profileDto(profile);

@@ -95,6 +95,7 @@ function adminRoutes() {
   r.get('/users', authorize('users:read'), validate({ query: v.listUsersQuery }), c.listUsers);
   r.get('/users/:id', authorize('users:read'), validate({ params: v.idParams }), c.getUser);
   r.patch('/users/:id/status', authorize('users:update_status'), validate({ params: v.idParams, body: v.statusBody }), c.setStatus);
+  r.delete('/users/:id', authorize('users:update_status'), validate({ params: v.idParams }), c.deleteUser);
   r.post('/users/:id/sessions/revoke', authorize('sessions:revoke_any'), validate({ params: v.idParams }), c.signOutEverywhere);
   r.post('/users/:id/roles', authorize('roles:assign'), validate({ params: v.idParams, body: v.assignRoleBody }), c.grantRole);
   r.delete('/users/:id/roles/:role', authorize('roles:assign'), validate({ params: v.roleParams }), c.revokeRole);

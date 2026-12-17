@@ -41,6 +41,12 @@ export const adminController = {
     res.json(result);
   },
 
+  async deleteUser(req: Request, res: Response) {
+    const result = await admin.deleteUserForever(await actorOf(req), String(req.params.id));
+    await audit(req, { action: 'user.deleted', targetType: 'user', targetId: String(req.params.id), details: { username: result.username, email: result.email, removed: result.removed } });
+    res.json(result);
+  },
+
   async signOutEverywhere(req: Request, res: Response) {
     const result = await admin.signOutEverywhere(await actorOf(req), String(req.params.id));
     await audit(req, { action: 'user.sessions_revoked', targetType: 'user', targetId: String(req.params.id), details: result });

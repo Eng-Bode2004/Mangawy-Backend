@@ -1,5 +1,6 @@
 import { AppError, forbidden, notFound } from '../../../common/errors';
-import { AuthIdentity, Role, User, UserProfile, UserSession } from '../Models';
+import mongoose from 'mongoose';
+import { AdminLoginChallenge, AuthIdentity, EmailCode, Role, User, UserPreferences, UserProfile, UserSecurity, UserSession } from '../Models';
 import { PROTECTED_ROLES } from './permissions';
 import { accessOf, assignRole, removeRole } from './rbac';
 import { identityDto, profileDto, userDto } from './serializers';
@@ -69,6 +70,63 @@ export async function setStatus(actor: Actor, targetId: string, status: 'ACTIVE'
   await user.save();
   const signedOut = status === 'ACTIVE' ? 0 : await revokeAllSessions(targetId);
   return { user: userDto(user.toObject()), signedOutDevices: signedOut };
+}
+
+/**
+ * Other modules' collections that hold a user's own data, by model name, so
+ * Identity needs no import from them. `delete` rows go with the account;
+ * `detach` rows are shared content (an episode an admin uploaded) that stays,
+ * with the uploader cleared.
+ */
+const USER_DATA: { model: string; field: string; action: 'delete' | 'detach' }[] = [
+  { model: 'WatchingProgress', field: 'user_id', action: 'delete' },
+  { model: 'WatchingHistory', field: 'user_id', action: 'delete' },
+  { model: 'StreamingSession', field: 'user_id', action: 'delete' },
+  { model: 'ContentAccessGrant', field: 'user_id', action: 'delete' },
+  { model: 'MediaAsset', field: 'uploaded_by', action: 'detach' },
+  { model: 'VideoUpload', field: 'uploaded_by', action: 'detach' },
+];
+
+/**
+ * Deletes an account for good: the user, sign-in methods, profile, settings,
+ * sessions, codes, watch progress and history, access grants and their
+ * profile picture. The email is free to sign up again. The admin audit log
+ * keeps its record of what admins did.
+ */
+export async function deleteUserForever(actor: Actor, targetId: string) {
+  const user = await User.findById(targetId).lean();
+  if (!user) throw notFound('Account');
+  await assertCanManage(actor, targetId);
+
+  await revokeAllSessions(targetId).catch(() => 0);
+  const profile = await UserProfile.findOne({ user_id: targetId }).lean();
+  const removed: Record<string, number> = {};
+
+  // Their profile picture (only if they uploaded it themselves).
+  if (profile?.avatar_media_id) {
+    const { MediaAsset } = await import('../../Media_Services/Models');
+    const { deleteFromStorage, storageProviderById } = await import('../../Media_Services/Services/storage');
+    const avatar = await MediaAsset.findOne({ _id: profile.avatar_media_id, uploaded_by: targetId }).lean();
+    if (avatar) {
+      const provider = await storageProviderById(avatar.storage_provider_id);
+      if (provider) await deleteFromStorage(provider, avatar.storage_key, { visibility: avatar.visibility as 'PUBLIC' | 'RESTRICTED' }).catch(() => undefined);
+      await MediaAsset.deleteOne({ _id: avatar._id });
+      removed.avatar = 1;
+    }
+  }
+
+  for (const { model, field, action } of USER_DATA) {
+    const m = mongoose.models[model];
+    if (!m) continue;
+    if (action === 'delete') removed[model] = (await m.deleteMany({ [field]: targetId })).deletedCount ?? 0;
+    else await m.updateMany({ [field]: targetId }, { $set: { [field]: null } });
+  }
+
+  const own = [AuthIdentity, UserProfile, UserSession, UserSecurity, UserPreferences, EmailCode, AdminLoginChallenge] as mongoose.Model<any>[];
+  for (const m of own) removed[m.modelName] = (await m.deleteMany({ user_id: targetId })).deletedCount ?? 0;
+  await User.deleteOne({ _id: targetId });
+
+  return { deleted: true, username: user.username as string, email: (user.email ?? null) as string | null, removed };
 }
 
 export async function signOutEverywhere(actor: Actor, targetId: string) {

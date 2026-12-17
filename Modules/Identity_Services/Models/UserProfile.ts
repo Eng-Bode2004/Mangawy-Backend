@@ -12,6 +12,9 @@ export interface IUserProfile {
   country_code: string | null;
   profile_visibility: 'PUBLIC' | 'PRIVATE';
   website_url: string | null;
+  gender: 'MALE' | 'FEMALE' | 'UNSPECIFIED' | null;
+  /** Favourite language to watch / read in (ISO 639-1, e.g. "ja"). */
+  favorite_language: string | null;
   created_at: Date;
   updated_at: Date;
 }
@@ -29,6 +32,8 @@ const userProfileSchema = new Schema<IUserProfile>(
     country_code: { type: String, uppercase: true, match: /^[A-Z]{2}$/, default: null },
     profile_visibility: { type: String, enum: PROFILE_VISIBILITIES, required: true, default: 'PUBLIC' },
     website_url: { type: String, trim: true, maxlength: 255, default: null },
+    gender: { type: String, enum: ['MALE', 'FEMALE', 'UNSPECIFIED', null], default: null },
+    favorite_language: { type: String, lowercase: true, match: /^[a-z]{2}$/, default: null },
   },
   tableOptions('user_profiles'),
 );

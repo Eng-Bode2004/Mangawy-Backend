@@ -66,6 +66,8 @@ export const updateProfileBody = z
     countryCode: z.union([z.string().regex(/^[A-Za-z]{2}$/, 'Use a 2-letter country code.'), z.null()]),
     profileVisibility: z.enum(PROFILE_VISIBILITIES),
     websiteUrl: nullableUrl,
+    gender: z.union([z.enum(['MALE', 'FEMALE', 'UNSPECIFIED']), z.null()]),
+    favoriteLanguage: z.union([z.string().regex(/^[A-Za-z]{2}$/, 'Use a 2-letter language code.'), z.null()]),
   })
   .partial()
   .refine((v) => Object.keys(v).length > 0, 'Send at least one field to change.');
