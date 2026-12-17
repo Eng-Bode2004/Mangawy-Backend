@@ -90,6 +90,7 @@ describe('admin IP allow-list', () => {
     expect(r.status).toBe(200);
     expect(r.body).toMatchObject({ items: [], yourIp: STRANGER, switchedOff: false });
     expect(r.body.network.headers['x-forwarded-for']).toBe(STRANGER);
+    expect((await api(STRANGER, 'GET', '/admin/auth/access')).body).toEqual({ allowed: true, ip: STRANGER });
     expect(r.body.network.headers['x-real-ip']).toBeNull();
   });
 
@@ -116,6 +117,10 @@ describe('admin IP allow-list', () => {
     expect(blocked.status).toBe(403);
     expect(blocked.body.error.details).toMatchObject({ reason: 'ADMIN_IP_NOT_ALLOWED', ip: STRANGER });
     expect((await api(STRANGER, 'GET', '/admin/catalog/anime', undefined, token)).status).toBe(403);
+    const access = await api(STRANGER, 'GET', '/admin/auth/access');
+    expect(access.status).toBe(403);
+    expect(access.body.error.details).toMatchObject({ reason: 'ADMIN_IP_NOT_ALLOWED', ip: STRANGER });
+    expect((await api(HOME, 'GET', '/admin/auth/access')).body.allowed).toBe(true);
     const signIn = await api(STRANGER, 'POST', '/admin/auth/login', { email: 'ip_boss@example.com', password: 'correct-horse-1' });
     expect(signIn.status).toBe(403);
     expect(signIn.body.error.details.reason).toBe('ADMIN_IP_NOT_ALLOWED');

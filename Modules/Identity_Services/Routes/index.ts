@@ -5,6 +5,7 @@ import { adminController } from '../Controllers/adminController';
 import { createMeController, publicController } from '../Controllers/meController';
 import { authenticate } from '../Middleware/authenticate';
 import { authorize, requireAdminSession, requireAllowedAdminIp } from '../Middleware/authorize';
+import { clientIp } from '../Services/adminIpAllowlist';
 import { byIpAndEmail, rateLimit } from '../Middleware/rateLimit';
 import { validate } from '../Middleware/validate';
 import type { IdentityDeps } from '../Services/auth';
@@ -71,6 +72,8 @@ function adminAuthRoutes(deps: IdentityDeps) {
   const limit = rateLimit({ name: 'admin-signin', windowMs: 15 * MIN, max: 15, keyBy: byIpAndEmail });
   const codeLimit = rateLimit({ name: 'admin-code', windowMs: 15 * MIN, max: 20 });
   r.use(requireAllowedAdminIp);
+  // The dashboard asks this before showing anything: 200 here, 403 ADMIN_IP_NOT_ALLOWED from the line above.
+  r.get('/access', (req, res) => res.json({ allowed: true, ip: clientIp(req) }));
   r.post('/login', limit, validate({ body: v.adminLoginBody }), c.login);
   r.post('/verify-code', codeLimit, validate({ body: v.adminCodeBody }), c.verifyCode);
   r.post('/verify-2fa', codeLimit, validate({ body: v.adminCodeBody }), c.verifyTwoFactor);
