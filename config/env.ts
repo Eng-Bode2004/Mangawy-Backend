@@ -13,6 +13,19 @@ function required(name: string, devDefault: string): string {
 
 const list = (v: string | undefined) => (v ?? '').split(',').map((s) => s.trim()).filter(Boolean);
 
+/**
+ * TRUST_PROXY as Express wants it, forgiving how it was typed in a dashboard:
+ * "1" / " 1 " / '"1"' → 1 (proxy hops), "true"/"false" → boolean,
+ * anything else (e.g. "loopback, uniquelocal" or an IP range) → that text.
+ */
+function trustProxyOf(raw: string | undefined): number | boolean | string {
+  const v = (raw ?? '').trim().replace(/^["']|["']$/g, '').trim();
+  if (!v) return 0;
+  if (/^\d+$/.test(v)) return Number(v);
+  if (/^(true|false)$/i.test(v)) return v.toLowerCase() === 'true';
+  return v;
+}
+
 export const SITE_ENVIRONMENTS = ['development', 'staging', 'production'] as const;
 export type SiteEnvironment = (typeof SITE_ENVIRONMENTS)[number];
 
@@ -59,7 +72,7 @@ export const env = {
   },
   corsOrigins: list(process.env.CORS_ORIGINS ?? 'http://localhost:5181,http://localhost:4173,http://localhost:5190'),
   /** Trust X-Forwarded-For from this many proxies (for client IPs in sessions). */
-  trustProxy: Number(process.env.TRUST_PROXY ?? 0),
+  trustProxy: trustProxyOf(process.env.TRUST_PROXY),
   /** Recovery switch: true turns the admin IP allow-list off (if you locked yourself out). */
   adminIpAllowlistOff: process.env.ADMIN_IP_ALLOWLIST_OFF === 'true',
 

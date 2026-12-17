@@ -89,6 +89,8 @@ describe('admin IP allow-list', () => {
     const r = await api(STRANGER, 'GET', '/admin/security/ip-allowlist', undefined, token);
     expect(r.status).toBe(200);
     expect(r.body).toMatchObject({ items: [], yourIp: STRANGER, switchedOff: false });
+    expect(r.body.network.headers['x-forwarded-for']).toBe(STRANGER);
+    expect(r.body.network.headers['x-real-ip']).toBeNull();
   });
 
   test('refuses a list that would lock out the admin saving it', async () => {

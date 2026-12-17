@@ -16,7 +16,7 @@ process.on('unhandledRejection', (e) => console.error('[start] unhandled rejecti
 const status: StartupStatus = { state: 'starting' };
 const mailer = createMailer();
 const app = createApp({ mailer, oauth: new JwksOAuthVerifier() }, { status: () => status });
-app.listen(env.port, () => console.info(`[start] listening on port ${env.port}`));
+app.listen(env.port, () => console.info(`[start] listening on port ${env.port} (trust proxy: ${JSON.stringify(env.trustProxy)})`));
 
 /** One line, no credentials or duplicate-key values: /health is public. */
 const publicReason = (e: unknown) =>

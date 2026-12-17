@@ -4,6 +4,25 @@ import { env } from '../../../config/env';
 import { AppError } from '../../../common/errors';
 import { AdminIpRule } from '../Models';
 
+/**
+ * What the backend received about the caller's address, so an admin can see why
+ * "your IP" is wrong (TRUST_PROXY missing, or the proxy uses another header).
+ */
+export function networkInfo(req: Request) {
+  const h = (name: string) => req.get(name)?.slice(0, 300) ?? null;
+  return {
+    trustProxy: env.trustProxy,
+    socketIp: req.socket.remoteAddress?.replace(/^::ffff:/, '') ?? null,
+    headers: {
+      'x-forwarded-for': h('x-forwarded-for'),
+      'x-real-ip': h('x-real-ip'),
+      forwarded: h('forwarded'),
+      'cf-connecting-ip': h('cf-connecting-ip'),
+      'true-client-ip': h('true-client-ip'),
+    },
+  };
+}
+
 /** The caller's IP as Mangawy sees it (needs TRUST_PROXY behind a proxy or load balancer). */
 export const clientIp = (req: Request) => (req.ip ?? '').replace(/^::ffff:/, '') || null;
 

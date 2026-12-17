@@ -16,14 +16,14 @@ async function actorOf(req: Request): Promise<admin.Actor> {
 
 export const adminController = {
   async ipAllowlist(req: Request, res: Response) {
-    res.json({ items: await ipAllowlist.listRules(), yourIp: ipAllowlist.clientIp(req), switchedOff: env.adminIpAllowlistOff });
+    res.json({ items: await ipAllowlist.listRules(), yourIp: ipAllowlist.clientIp(req), switchedOff: env.adminIpAllowlistOff, network: ipAllowlist.networkInfo(req) });
   },
 
   async setIpAllowlist(req: Request, res: Response) {
     const { ips } = req.body as z.infer<typeof v.ipAllowlistBody>;
     const items = await ipAllowlist.replaceRules(ips, ipAllowlist.clientIp(req), auth(req).userId);
     await audit(req, { action: 'admin.ip_allowlist', details: { ips: items.map((i) => i.value) } });
-    res.json({ items, yourIp: ipAllowlist.clientIp(req), switchedOff: env.adminIpAllowlistOff });
+    res.json({ items, yourIp: ipAllowlist.clientIp(req), switchedOff: env.adminIpAllowlistOff, network: ipAllowlist.networkInfo(req) });
   },
 
   async listUsers(req: Request, res: Response) {
