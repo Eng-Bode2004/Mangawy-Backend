@@ -293,3 +293,50 @@ export async function removeEpisodeLink(assetId: string) {
   invalidateCatalogCache();
   return { id: a._id, removed: true };
 }
+//-------------------------------- New Feature { Reset } ---------------------------------------------------
+/** Permanently deletes every link/embed attached to any episode of a title. */
+export async function resetTitleLinks(animeId: string) {
+  // 1. Find every episode of this series/movie.
+  const episodes = await AnimeEpisode.find({ anime_id: animeId }, { _id: 1 }).lean();
+  const episodeIds = episodes.map((e) => e._id);
+
+  // 2. Delete the StreamingAsset rows that hold pasted URLs / embeds.
+  //    Only LICENSED_ORIGIN and PARTNER_EMBED assets are link/embed rows;
+  //    MANGAWY_STORAGE assets are real uploads and are left alone.
+  const linkAssets = await StreamingAsset.find(
+      { episode_id: { $in: episodeIds }, external_asset_reference: { $ne: null } },
+      { _id: 1, provider_id: 1 },
+  ).lean();
+  const assetIds = linkAssets.map((a) => a._id);
+
+  await StreamingAsset.deleteMany({ _id: { $in: assetIds } });
+
+  // 3. Drop the now-orphaned link/embed provider rows (no agreement, no assets left).
+  const providerIds = [...new Set(linkAssets.map((a) => a.provider_id))];
+  if (providerIds.length) {
+    const orphans = await ContentProvider.find(
+        { _id: { $in: providerIds }, adapter: { $in: ['LICENSED_ORIGIN', 'PARTNER_EMBED'] }, agreement: null },
+        { _id: 1 },
+    ).lean();
+    const orphanIds = orphans.map((p) => p._id);
+    if (orphanIds.length) {
+      const stillUsed = await StreamingAsset.distinct('provider_id', { provider_id: { $in: orphanIds } });
+      const unused = orphanIds.filter((id) => !stillUsed.includes(id));
+      if (unused.length) await ContentProvider.deleteMany({ _id: { $in: unused } });
+    }
+  }
+
+  // 4. Unpublish episodes that now have no active asset.
+  const stillHasVideo = await StreamingAsset.distinct('episode_id', {
+    episode_id: { $in: episodeIds },
+    is_active: true,
+  });
+  const noVideo = episodeIds.filter((id) => !stillHasVideo.includes(id));
+  if (noVideo.length) {
+    await AnimeEpisode.updateMany({ _id: { $in: noVideo } }, { is_published: false });
+  }
+
+  clearStreamingCaches();
+  invalidateCatalogCache();
+  return { removedAssets: assetIds.length, removedProviders: providerIds.length, episodes: episodeIds.length };
+}

@@ -302,5 +302,28 @@ export function adminCatalogRouter() {
     await audit(req, { action: 'catalog.anilist_import', targetType: 'anime', targetId: out.animeId, details: { anilistId: req.body.anilistId, created: out.created, by: who(req) } });
     res.status(out.created ? 201 : 200).json(out);
   });
+
+  ///--------------------------------------------New Feature { Reset } -----------------------------------------
+                // Reset: permanently remove every link/embed added to a series or movie.
+  r.post(
+      '/anime/:id/reset-links',
+      authorize('streaming:manage'),
+      validate({ params: idParams }),
+      async (req, res) => {
+        const { resetTitleLinks } = await import('../../Content_Access_Services/Services/links');
+        const out = await resetTitleLinks(req.params.id as string);
+        await audit(req, {
+          action: 'catalog.anime_reset_links',
+          targetType: 'anime',
+          targetId: req.params.id as string,
+          details: out,
+        });
+        res.json(out);
+      },
+  );
+
   return r;
 }
+
+
+
