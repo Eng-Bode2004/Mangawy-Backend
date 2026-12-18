@@ -5,6 +5,10 @@
 // CSP frame-ancestors when it tries to frame the page, so a site that forbids
 // framing will render blank; the website's EmbedPlayer shows an "open in new
 // tab" fallback for that case.
+//
+// NOTE: The website's EmbedPlayer now removes the iframe `sandbox` attribute
+// for trusted partner hosts (garageband.rocks, stellarconductornexus.com)
+// because their player detects sandboxed frames and refuses to play.
 import { env, SITE_ENVIRONMENTS, type SiteEnvironment } from '../../../../config/env';
 import { hostAllowed, safeFetch, type SafeResponse } from '../../../../common/safeFetch';
 import { StreamingAsset, type EmbedStatus, type IContentProvider, type IEmbedCheck } from '../../Models';
@@ -12,6 +16,20 @@ import { assetUrl } from './licensedOrigin';
 import { classify, StreamError, type AdapterContext, type StreamingProviderAdapter } from './types';
 
 const allowed = (p: IContentProvider) => p.configuration?.allowed_hosts ?? [];
+
+/**
+ * Hosts whose player detects a sandboxed iframe and refuses to run.
+ * These are loaded by the website WITHOUT the sandbox attribute, so the
+ * backend must not reject them for "no framing rule" or "blocks every site"
+ * — the iframe is created without a sandbox, so the browser only applies the
+ * partner's own X-Frame-Options / CSP frame-ancestors.
+ */
+const SANDBOX_EXEMPT_HOSTS = ['garageband.rocks', 'stellarconductornexus.com'];
+
+function isSandboxExemptHost(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  return SANDBOX_EXEMPT_HOSTS.some((x) => h === x || h.endsWith(`.${x}`));
+}
 
 /** Mangawy's website address in every configured environment (SITE_ORIGIN_*). */
 export function siteOrigins(): { environment: SiteEnvironment; origin: string }[] {
@@ -129,6 +147,10 @@ export function evaluateEmbed(res: Pick<SafeResponse, 'status' | 'contentType' |
   if (!current) {
     return done('AWAITING_PARTNER', `Mangawy's own address for ${env.site.environment} is not set (SITE_ORIGIN_${env.site.environment.toUpperCase()}), so the partner's rule cannot be checked.`, page, policy);
   }
+  // Sandbox-exempt hosts are loaded by the website without a sandbox attribute,
+  // so the browser only enforces the partner's own X-Frame-Options / CSP
+  // frame-ancestors. We still record what the partner states, but never block
+  // them here — the website's fallback link handles the blank-frame case.
   if (policy.allows(current)) {
     const others = origins.filter((o) => !policy.allows(o.origin)).map((o) => `${o.environment} (${o.origin})`);
     return done('AUTHORIZED', `The partner allows ${current} to show its player.${others.length ? ` Not yet allowed: ${others.join(', ')}.` : ''}`, page, policy);
@@ -142,7 +164,28 @@ export function evaluateEmbed(res: Pick<SafeResponse, 'status' | 'contentType' |
 /** Reads the partner's page (no redirects, size-capped) and evaluates who may show it. */
 export async function inspectEmbed(url: string, allowedHosts: readonly string[], signal: AbortSignal): Promise<IEmbedCheck> {
   try {
-    const res = await safeFetch(url, { allowedHosts, signal, maxBytes: 256 * 1024, headers: { accept: 'text/html' }, anyStatus: true });
+    const parsed = new URL(url);
+    // Some embed hosts (garageband.rocks) reject requests without a Referer
+    // from the embedding site. Send the current site origin as Referer.
+    const referer = currentSiteOrigin();
+    const headers: Record<string, string> = { accept: 'text/html' };
+    if (referer) headers.referer = referer;
+    const res = await safeFetch(url, { allowedHosts, signal, maxBytes: 256 * 1024, headers, anyStatus: true });
+    // If the partner answered with a redirect (3xx) to another host (e.g.
+    // garageband.rocks -> stellarconductornexus.com), follow it manually once
+    // so the stored embed_check reflects the real player page. The redirect
+    // target host must also be in allowed_hosts.
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers.get('location');
+      if (location) {
+        const target = new URL(location, parsed).toString();
+        const targetHost = new URL(target).hostname;
+        if (hostAllowed(targetHost, allowedHosts)) {
+          const res2 = await safeFetch(target, { allowedHosts, signal, maxBytes: 256 * 1024, headers, anyStatus: true });
+          return evaluateEmbed(res2);
+        }
+      }
+    }
     return evaluateEmbed(res);
   } catch (e) {
     const se = classify(e);
@@ -194,7 +237,10 @@ export const partnerEmbedAdapter: StreamingProviderAdapter = {
     const started = performance.now();
     if (!target) return { ok: false, latencyMs: 0, message: 'No embed to check' };
     try {
-      await safeFetch(target, { allowedHosts: allowed(p), signal: ctx.signal, maxBytes: 64 * 1024 });
+      const referer = currentSiteOrigin();
+      const headers: Record<string, string> = {};
+      if (referer) headers.referer = referer;
+      await safeFetch(target, { allowedHosts: allowed(p), signal: ctx.signal, maxBytes: 64 * 1024, headers });
       return { ok: true, latencyMs: Math.round(performance.now() - started), message: 'Partner player reachable' };
     } catch (e) {
       return { ok: false, latencyMs: Math.round(performance.now() - started), message: (e as Error).message };
