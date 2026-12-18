@@ -70,7 +70,7 @@ async function sourceFor(
  * Ensure a license, an access rule and the published flag exist for the title,
  * then clear the caches. No agreement is required.
  */
-async function makePlayable(providerId: string, episodeId: string, expiresAt: Date) {
+export async function makePlayable(providerId: string, episodeId: string, expiresAt: Date) {
   const episode = await AnimeEpisode.findById(episodeId).lean();
   if (!episode) return;
   const now = new Date();

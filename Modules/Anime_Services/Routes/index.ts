@@ -204,6 +204,44 @@ export function adminCatalogRouter() {
         res.status(201).json(out);
       },
   );
+  // Import from a direct stream URL (.m3u8/.mpd/.mp4) or an S3 key you own.
+  r.post(
+      '/episodes/:id/import-stream',
+      authorize('streaming:manage'),
+      validate({
+        params: idParams,
+        body: z.object({
+          url: z.string().trim().min(8).max(2000).optional(),
+          s3Key: z.string().trim().min(1).max(1024).optional(),
+          languageCode: z.string().trim().toLowerCase().regex(/^[a-z]{2,3}$/).default('ja'),
+          headers: z.record(z.string(), z.string()).optional(),
+          protocols: z.array(z.enum(['HLS', 'DASH', 'MP4'])).optional(),
+        }).refine((b) => !!(b.url || b.s3Key), { message: 'Provide a url or an s3Key.' }),
+      }),
+      async (req, res) => {
+        const { importStreamFromUrl } = await import('../../Content_Access_Services/Services/importStream');
+        const job = await importStreamFromUrl({
+          episodeId: req.params.id as string,
+          url: req.body.url,
+          s3Key: req.body.s3Key,
+          languageCode: req.body.languageCode,
+          headers: req.body.headers,
+          protocols: req.body.protocols,
+        });
+        await audit(req, { action: 'catalog.episode_import_stream', targetType: 'episode', targetId: req.params.id as string, details: { url: req.body.url ?? null, s3Key: req.body.s3Key ?? null, jobId: job.id } });
+        res.status(202).json({ jobId: job.id });
+      },
+  );
+  r.get('/import-stream/:jobId', authorize('streaming:manage'), async (req, res) => {
+    const { getImportJob } = await import('../../Content_Access_Services/Services/importStream');
+    const job = getImportJob(req.params.jobId as string);
+    if (!job) return res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Import job not found.' } });
+    res.json(job);
+  });
+  r.delete('/import-stream/:jobId', authorize('streaming:manage'), async (req, res) => {
+    const { cancelImportJob } = await import('../../Content_Access_Services/Services/importStream');
+    res.json({ cancelled: cancelImportJob(req.params.jobId as string) });
+  });
   r.delete('/links/:id', authorize('streaming:manage'), validate({ params: idParams }), async (req, res) => {
     const out = await removeEpisodeLink(req.params.id as string);
     await audit(req, { action: 'catalog.episode_link_remove', targetType: 'streaming_asset', targetId: out.id });
