@@ -198,7 +198,18 @@ function scoreOf(p: IContentProvider, a: IStreamingAsset, probe: SourceProbe) {
   );
 }
 
+//--------------------------------------------------------New Feature ------------------------
 async function probeAsset(p: IContentProvider, a: IStreamingAsset, media: IMediaAsset | null, signal?: AbortSignal, userId?: string) {
+
+  if (a.protocol === 'EMBED') {
+    return {
+      protocol: 'EMBED' as StreamProtocol,
+      qualities: [],
+      audioLanguages: a.audio_languages.length ? a.audio_languages : [a.language_code],
+      manifestSubtitleLanguages: [],
+    } satisfies SourceProbe;
+  }
+
   const cached = probeCache.get(a._id);
   if (cached) {
     if ('failed' in cached) throw new StreamError(cached.failed, cached.message);
@@ -220,7 +231,7 @@ async function probeAsset(p: IContentProvider, a: IStreamingAsset, media: IMedia
     throw se;
   }
 }
-
+//---------------------------------------------------------------------------------------------------
 async function markAssetFailure(assetId: string, se: StreamError) {
   probeCache.delete(assetId);
   const hard = se.kind === 'NOT_FOUND' || se.kind === 'INVALID_ASSET' || se.kind === 'UNSAFE_URL';

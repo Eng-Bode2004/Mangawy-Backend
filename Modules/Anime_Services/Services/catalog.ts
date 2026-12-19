@@ -143,20 +143,31 @@ async function publishedAnime(id: string) {
   return a;
 }
 
+///----------------------------------------------New Feature --------------------------------------------
 /** Episodes that have at least one active asset from an active provider. */
 async function episodesWithVideo(episodeIds: string[]) {
-  const assets = await StreamingAsset.find({ episode_id: { $in: episodeIds }, is_active: true }, { episode_id: 1, provider_id: 1, language_code: 1, audio_languages: 1 }).lean();
-  const active = new Set((await ContentProvider.find({ _id: { $in: [...new Set(assets.map((a) => a.provider_id))] }, is_active: true }, { _id: 1 }).lean()).map((p) => p._id));
+  const assets = await StreamingAsset.find(
+      { episode_id: { $in: episodeIds }, is_active: true },
+      { episode_id: 1, provider_id: 1, language_code: 1, audio_languages: 1 },
+  ).lean();
+  const active = new Set(
+      (await ContentProvider.find(
+          { _id: { $in: [...new Set(assets.map((a) => a.provider_id))] }, is_active: true },
+          { _id: 1 },
+      ).lean()).map((p) => p._id),
+  );
   const out = new Map<string, Set<string>>();
   for (const a of assets) {
     if (!active.has(a.provider_id)) continue;
     const langs = out.get(a.episode_id) ?? new Set<string>();
-    for (const l of a.audio_languages.length ? a.audio_languages : [a.language_code]) langs.add(l);
+    for (const l of a.audio_languages.length ? a.audio_languages : [a.language_code]) {
+      if (l) langs.add(l);
+    }
     out.set(a.episode_id, langs);
   }
   return out;
 }
-
+//-----------------------------------------------------------------------------------------------------------------
 export async function animeDetails(id: string, lang: string, apiBase: string) {
   const a = await publishedAnime(id);
   const [[card], translation, seasons] = await Promise.all([

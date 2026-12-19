@@ -769,26 +769,68 @@ export async function rematchUploads(ids?: string[]) {
 }
 
 /** Episodes of one title with their video state, for manual matching and review. */
+//                 ------------------------------- New Version --------------------------------------
+/** Episodes of one title with their video state, for manual matching and review. */
 export async function episodeVideoStates(animeId: string) {
   const anime = await Anime.findById(animeId, { title: 1, format: 1, season_year: 1, episode_count: 1 }).lean();
   if (!anime) throw notFound('Anime');
-  const [seasons, episodes] = await Promise.all([AnimeSeason.find({ anime_id: animeId }, { season_number: 1 }).lean(), AnimeEpisode.find({ anime_id: animeId }, { episode_number: 1, title: 1, anime_season_id: 1, duration_seconds: 1 }).lean()]);
+  const [seasons, episodes] = await Promise.all([
+    AnimeSeason.find({ anime_id: animeId }, { season_number: 1 }).lean(),
+    AnimeEpisode.find({ anime_id: animeId }, { episode_number: 1, title: 1, anime_season_id: 1, duration_seconds: 1 }).lean(),
+  ]);
   const ids = episodes.map((e) => e._id);
   const { readyEpisodeIds } = await import('../../../Integrations_Services/Services/catalogSync');
-  const [ready, uploads] = await Promise.all([readyEpisodeIds(ids), VideoUpload.find({ 'match.episode_id': { $in: ids }, status: { $nin: ['CANCELLED', 'EXPIRED', 'DUPLICATE'] } }, { status: 1, 'match.episode_id': 1, error: 1, created_at: 1 }).sort({ created_at: 1 }).lean()]);
+
+  // ✅ أي StreamingAsset نشط (HLS / DASH / MP4 / EMBED) يُعتبر "فيديو موجود".
+  const activeAssets = await StreamingAsset.find(
+      { episode_id: { $in: ids }, is_active: true },
+      { episode_id: 1 },
+  ).lean();
+  const hasAnyAsset = new Set(activeAssets.map((a) => a.episode_id));
+
+  const [ready, uploads] = await Promise.all([
+    readyEpisodeIds(ids),
+    VideoUpload.find(
+        { 'match.episode_id': { $in: ids }, status: { $nin: ['CANCELLED', 'EXPIRED', 'DUPLICATE'] } },
+        { status: 1, 'match.episode_id': 1, error: 1, created_at: 1 },
+    )
+        .sort({ created_at: 1 })
+        .lean(),
+  ]);
   const latest = new Map(uploads.map((u) => [u.match.episode_id!, u]));
   const seasonNo = new Map(seasons.map((s) => [s._id, s.season_number]));
+
   return {
     anime: { id: anime._id, title: anime.title, format: anime.format, seasonYear: anime.season_year },
     episodes: episodes
-      .map((e) => {
-        const up = latest.get(e._id);
-        const state = ready.has(e._id) ? 'READY' : up && ['UPLOADING', 'UPLOADED', 'INSPECTING', 'QUEUED', 'PROCESSING'].includes(up.status) ? 'PROCESSING' : up?.status === 'FAILED' ? 'FAILED' : up?.status === 'NEEDS_REVIEW' ? 'NEEDS_REVIEW' : 'MISSING_VIDEO';
-        return { id: e._id, seasonNumber: seasonNo.get(e.anime_season_id) ?? 1, number: e.episode_number, title: e.title, durationSeconds: e.duration_seconds, state, uploadId: up?._id ?? null, uploadError: up?.error ?? null };
-      })
-      .sort((a, b) => a.seasonNumber - b.seasonNumber || a.number - b.number),
+        .map((e) => {
+          const up = latest.get(e._id);
+          // ✅ READY لو فيه Upload جاهز أو أي Asset نشط (لينك/إمبيد/رفع).
+          const isReady = ready.has(e._id) || hasAnyAsset.has(e._id);
+          const state = isReady
+              ? 'READY'
+              : up && ['UPLOADING', 'UPLOADED', 'INSPECTING', 'QUEUED', 'PROCESSING'].includes(up.status)
+                  ? 'PROCESSING'
+                  : up?.status === 'FAILED'
+                      ? 'FAILED'
+                      : up?.status === 'NEEDS_REVIEW'
+                          ? 'NEEDS_REVIEW'
+                          : 'MISSING_VIDEO';
+          return {
+            id: e._id,
+            seasonNumber: seasonNo.get(e.anime_season_id) ?? 1,
+            number: e.episode_number,
+            title: e.title,
+            durationSeconds: e.duration_seconds,
+            state,
+            uploadId: up?._id ?? null,
+            uploadError: up?.error ?? null,
+          };
+        })
+        .sort((a, b) => a.seasonNumber - b.seasonNumber || a.number - b.number),
   };
 }
+//-----------------------------------------------------------------------------------------------------------
 
 /** Quick title search for manual matching (titles, alternative titles, normalised keys). */
 export async function searchTitles(q: string, limit = 15) {

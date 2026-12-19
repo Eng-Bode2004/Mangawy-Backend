@@ -65,9 +65,63 @@ function abortOnClose(req: Request, res: Response) {
 }
 
 // ── /stream (signed-in viewers) ──────────────────────────────────────────
-
+//------------------------------------------------------New Feature----------------------------------
 export function streamRouter() {
   const r = Router();
+
+  // ✅ /proxy لازم يكون قبل الـ authenticate عشان HLS.js يقدر يطلبه بدون Authorization header.
+  r.get('/proxy', async (req, res) => {
+    const target = req.query.url as string;
+    const referer = (req.query.referer as string) || 'https://anyembed.xyz/';
+    const origin = 'https://anyembed.xyz';
+    const ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
+
+    if (!target) {
+      return res.status(400).json({ error: { code: 'VALIDATION_FAILED', message: 'url is required' } });
+    }
+
+    try {
+      const upstream = await fetch(target, {
+        headers: {
+          'User-Agent': ua,
+          'Referer': referer,
+          'Origin': origin,
+        },
+      });
+
+      if (!upstream.ok) {
+        return res.status(upstream.status).json({
+          error: { code: 'UPSTREAM_FAILED', message: `Upstream ${upstream.status}` },
+        });
+      }
+
+      const contentType = upstream.headers.get('content-type') || 'application/vnd.apple.mpegurl';
+      const body = await upstream.text();
+
+      // إعادة كتابة الروابط جوه الـ m3u8 عشان تفضل تعدي على /proxy.
+      const base = new URL(target);
+      const baseUrl = `${base.protocol}//${base.host}${base.pathname.replace(/\/[^/]*$/, '/')}`;
+
+      const proxied = body.replace(/^((?:https?:)?\/\/[^\s]+|\/[^\s]+)/gm, (line) => {
+        if (line.startsWith('#') || line.trim() === '') return line;
+        try {
+          const abs = line.startsWith('http') ? line : new URL(line, baseUrl).toString();
+          const params = new URLSearchParams({ url: abs, referer });
+          return `/api/v1/stream/proxy?${params.toString()}`;
+        } catch {
+          return line;
+        }
+      });
+
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(proxied);
+    } catch (e) {
+      res.status(502).json({ error: { code: 'UPSTREAM_UNREACHABLE', message: String(e) } });
+    }
+  });
+
+  // ✅ باقي الـ routes محمية زي ما هي.
   r.use(authenticate);
   const sessionLimit = rateLimit({ name: 'stream-session', windowMs: MIN, max: 30, keyBy: byUser });
   const refreshLimit = rateLimit({ name: 'stream-refresh', windowMs: MIN, max: 60, keyBy: byUser });
@@ -140,7 +194,7 @@ export function streamRouter() {
   });
   return r;
 }
-
+//---------------------------------------------------------------------------------------------
 // ── Signed media files ───────────────────────────────────────────────────
 
 const CONTENT_TYPES_BY_EXT: Record<string, string> = {
