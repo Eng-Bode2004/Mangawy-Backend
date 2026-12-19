@@ -236,6 +236,56 @@ export async function addEpisodeLink(
  * Mangawy (the website frames it, the app opens it in a web view). Stored and
  * published immediately; the browser decides whether it can be framed.
  */
+
+///////////////////////////////////// Old Version Before add last update of Episodes /////////////////
+// export async function addEpisodeEmbed(
+//     episodeId: string,
+//     input: AddLinkInput,
+//     _adminId: string,
+// ) {
+//   const episode = await AnimeEpisode.findById(episodeId).lean();
+//   if (!episode) throw notFound('Episode');
+//   let url: URL;
+//   try {
+//     url = new URL(input.url.trim());
+//   } catch {
+//     throw new AppError('VALIDATION_FAILED', 'That is not a valid link.', {
+//       field: 'url',
+//     });
+//   }
+//   if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+//     throw new AppError('VALIDATION_FAILED', 'The link must start with http:// or https://.', {
+//       field: 'url',
+//     });
+//   }
+//   if (linkProtocol(url)) {
+//     throw new AppError(
+//         'VALIDATION_FAILED',
+//         'This is a video file, not a player page. Use "Add link" for video files.',
+//         { field: 'url' },
+//     );
+//   }
+//
+//   const source = await sourceFor(url, 'PARTNER_EMBED');
+//   const reference = url.toString();
+//   const asset = await upsertAndPublish(
+//       episodeId,
+//       source,
+//       'EMBED',
+//       input.languageCode,
+//       30,
+//       reference,
+//   );
+//   return {
+//     assetId: asset._id,
+//     protocol: 'EMBED' as const,
+//     source: { id: source._id, name: source.name, host: url.hostname },
+//     playable: true,
+//     problem: null,
+//   };
+// }
+
+///////////////////////////////////////// New Feature To know Episode Link /////////////////////////////
 export async function addEpisodeEmbed(
     episodeId: string,
     input: AddLinkInput,
@@ -243,18 +293,15 @@ export async function addEpisodeEmbed(
 ) {
   const episode = await AnimeEpisode.findById(episodeId).lean();
   if (!episode) throw notFound('Episode');
+
   let url: URL;
   try {
     url = new URL(input.url.trim());
   } catch {
-    throw new AppError('VALIDATION_FAILED', 'That is not a valid link.', {
-      field: 'url',
-    });
+    throw new AppError('VALIDATION_FAILED', 'That is not a valid link.', { field: 'url' });
   }
   if (url.protocol !== 'https:' && url.protocol !== 'http:') {
-    throw new AppError('VALIDATION_FAILED', 'The link must start with http:// or https://.', {
-      field: 'url',
-    });
+    throw new AppError('VALIDATION_FAILED', 'The link must start with http:// or https://.', { field: 'url' });
   }
   if (linkProtocol(url)) {
     throw new AppError(
@@ -264,15 +311,103 @@ export async function addEpisodeEmbed(
     );
   }
 
+  // ── لو الرابط من GarageBand → استخدم vidsrc-dlp يجيب الرابط الحقيقي ──
+  if (url.hostname.includes('garageband.rocks')) {
+    try {
+      const anime = await Anime.findById(episode.anime_id).lean();
+      if (!anime) throw notFound('Anime');
+
+      // نجرب أكثر من اسم (title، original_title، alternative_titles)
+      const titles: string[] = [
+        anime.title,
+        anime.original_title,
+        ...((anime.alternative_titles as string[] | undefined) ?? []),
+      ].filter((t): t is string => !!t);
+
+      // نوع البيانات اللي راجعة من الـ microservice
+      interface ResolvedStream {
+        url: string;
+        referer?: string;
+        headers?: Record<string, string>;
+        type?: string;
+      }
+
+      let resolved: ResolvedStream | null = null;
+
+      for (const title of titles) {
+        try {
+          const r = await fetch('http://127.0.0.1:8765/resolve', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              title,
+              season: 1,
+              episode: episode.episode_number,
+            }),
+          });
+          if (!r.ok) continue;
+
+          const data = (await r.json()) as Partial<ResolvedStream>;
+          if (data?.url) {
+            resolved = {
+              url: data.url,
+              referer: data.referer,
+              headers: data.headers,
+              type: data.type,
+            };
+            break;
+          }
+        } catch {
+          continue;
+        }
+      }
+
+      if (resolved) {
+        const realUrl = new URL(resolved.url);
+        const source = await sourceFor(realUrl, 'LICENSED_ORIGIN');
+
+        // خزّن الـ referer + origin في provider configuration
+        await ContentProvider.updateOne(
+            { _id: source._id },
+            {
+              $set: {
+                'configuration.referer': resolved.referer ?? 'https://anyembed.xyz/',
+                'configuration.origin': 'https://anyembed.xyz',
+              },
+            },
+        );
+
+        const asset = await upsertAndPublish(
+            episodeId,
+            source,
+            'HLS',
+            input.languageCode,
+            50,
+            resolved.url,
+        );
+
+        return {
+          assetId: asset._id,
+          protocol: 'HLS' as const,
+          source: { id: source._id, name: source.name, host: realUrl.hostname },
+          playable: true,
+          problem: null,
+        };
+      }
+    } catch (e) {
+      console.warn('vidsrc resolve failed:', e);
+    }
+  }
+
+  // ── fallback: احفظ الـ embed link زي ما هو ──
   const source = await sourceFor(url, 'PARTNER_EMBED');
-  const reference = url.toString();
   const asset = await upsertAndPublish(
       episodeId,
       source,
       'EMBED',
       input.languageCode,
       30,
-      reference,
+      url.toString(),
   );
   return {
     assetId: asset._id,
@@ -282,6 +417,7 @@ export async function addEpisodeEmbed(
     problem: null,
   };
 }
+//////////////////////////////////////////////////////////////////////////////////////////////////
 
 /** Removes a link (deactivates the asset; the source row stays). */
 export async function removeEpisodeLink(assetId: string) {
