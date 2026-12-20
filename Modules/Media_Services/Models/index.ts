@@ -189,6 +189,8 @@ export interface IVideoUpload {
   attempts: number;
   job_id: string | null;
   streaming_asset_ids: string[];
+  /** Set when the server fetched the file itself (Import from MEGA). Holds the link's key: never returned by the API. */
+  remote_source: { kind: 'MEGA'; url: string } | null;
   subtitle_languages: string[];
   thumbnail_media_id: string | null;
   uploaded_by: string | null;
@@ -242,6 +244,7 @@ const videoUploadSchema = new Schema<IVideoUpload>(
     attempts: { type: Number, default: 0 },
     job_id: { type: String, default: null },
     streaming_asset_ids: { type: [String], default: [] },
+    remote_source: { type: Schema.Types.Mixed, default: null },
     subtitle_languages: { type: [String], default: [] },
     thumbnail_media_id: { type: String, default: null },
     uploaded_by: ref('User', false),

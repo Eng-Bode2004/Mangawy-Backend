@@ -164,6 +164,20 @@ export function adminImportRouter() {
     await audit(req, { action: 'uploads.video_deleted', targetType: 'anime_episode', targetId: out.episodeId, details: { ...out } });
     res.json(out);
   });
+  // Import from MEGA: the server downloads the file and processes it like an upload.
+  r.post(
+    '/episodes/:id/mega',
+    authorize('streaming:manage'),
+    rateLimit({ name: 'mega-import', windowMs: 60_000, max: 30 }),
+    validate({ params: idParams, body: z.object({ url: z.string().trim().min(8).max(2000), replaceExisting: z.boolean().optional() }) }),
+    async (req, res) => {
+      const { startMegaImport } = await import('../Services/megaImport');
+      const out = await startMegaImport(req.params.id as string, req.body.url, who(req), { replaceExisting: req.body.replaceExisting });
+      // The link's key opens the file: it is not written to the audit log.
+      await audit(req, { action: 'uploads.mega_import', targetType: 'anime_episode', targetId: req.params.id as string, details: { uploadId: out.upload.id, megaFile: out.fileId, file: out.upload.fileName, sizeBytes: out.upload.sizeBytes, resumed: out.resumed } });
+      res.status(202).json({ upload: out.upload, resumed: out.resumed });
+    },
+  );
   r.post('/uploads/:id/retry', validate({ params: idParams }), async (req, res) => {
     const out = await uploads.retryUpload(req.params.id as string);
     await audit(req, { action: 'uploads.retry', targetType: 'video_upload', targetId: out.id });

@@ -111,6 +111,7 @@ export async function adminAnime(id: string, apiBase = '') {
             videoState: state.get(e._id)?.state ?? 'MISSING_VIDEO',
             uploadId: state.get(e._id)?.uploadId ?? null,
             uploadError: state.get(e._id)?.uploadError ?? null,
+            upload: state.get(e._id)?.upload ?? null,
             assets: assets
                 .filter((a) => a.episode_id === e._id)
                 .map((a) => ({

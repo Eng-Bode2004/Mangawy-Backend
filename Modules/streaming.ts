@@ -14,6 +14,7 @@ import { contentAccessModels } from './Content_Access_Services/Models';
 import { adminStreamingRouter, mediaRouter, streamRouter } from './Content_Access_Services/Routes';
 import { integrationModels } from './Integrations_Services/Models';
 import { mediaModels } from './Media_Services/Models';
+import { registerMegaImportJob } from './Media_Services/Services/megaImport';
 import { localStorageProvider, prepareMediaRoot } from './Media_Services/Services/storage';
 import { progressModels } from './Progress_Services/Models';
 import { progressRouter } from './Progress_Services/Routes';
@@ -45,6 +46,7 @@ export async function initStreaming(): Promise<string[]> {
   // Job handlers are in-memory only and cannot fail.
   registerCatalogJobs();
   registerUploadJobs();
+  registerMegaImportJob();
 
   const models = [...animeModels, ...mediaModels, ...contentAccessModels, ...progressModels, ...subscriptionModels, ...integrationModels, BackgroundJob] as unknown as { modelName: string; syncIndexes(): Promise<unknown> }[];
   const results = await Promise.allSettled(models.map((m) => m.syncIndexes()));

@@ -39,7 +39,7 @@ export const UPLOAD_LADDER: Rung[] = [
 const ACTIVE: UploadStatus[] = ['UPLOADING', 'UPLOADED', 'INSPECTING', 'NEEDS_REVIEW', 'QUEUED', 'PROCESSING'];
 
 const tempKey = (id: string, suffix = 'part') => `${TEMP_DIR}/${id}.${suffix}`;
-const tempFile = (id: string, suffix = 'part') => localPath(tempKey(id, suffix));
+export const tempFile = (id: string, suffix = 'part') => localPath(tempKey(id, suffix));
 const extOf = (name: string) => (name.includes('.') ? name.split('.').pop()!.toLowerCase() : '');
 
 /** The content provider that owns uploaded videos (created on first use, inactive until the rights are confirmed). */
@@ -58,6 +58,7 @@ export async function uploadDto(u: IVideoUpload) {
     id: u._id,
     batchId: u.batch_id,
     status: u.status,
+    source: u.remote_source?.kind ?? 'BROWSER',
     fileName: u.original_filename,
     relativePath: u.relative_path,
     sizeBytes: u.size_bytes,
@@ -123,10 +124,12 @@ export interface CreateUploadInput {
   episodeId?: string;
   /** With episodeId: replace a video the episode already has. */
   replaceExisting?: boolean;
+  /** The server fetches the file itself (Import from MEGA) instead of receiving chunks. */
+  remoteSource?: { kind: 'MEGA'; url: string };
 }
 
 /** Reserves the file at full size so chunks can land anywhere. */
-async function reserveTempFile(id: string, sizeBytes: number) {
+export async function reserveTempFile(id: string, sizeBytes: number) {
   try {
     await mkdir(path.join(mediaRoot(), TEMP_DIR), { recursive: true });
     // The file is sparse, so a full disk would only show up half-way through the upload.
@@ -198,6 +201,7 @@ export async function createUpload(input: CreateUploadInput, userId: string) {
     total_chunks: Math.ceil(input.sizeBytes / chunk),
     match,
     replace_existing: !!input.replaceExisting,
+    remote_source: input.remoteSource ?? null,
     uploaded_by: userId,
   }).catch(async (e) => {
     await rm(tempFile(uploadId), { force: true });
@@ -359,7 +363,13 @@ export async function retryUpload(id: string) {
   if (!u) throw notFound('Upload');
   if (u.status !== 'FAILED') throw new AppError('CONFLICT', `Only failed uploads can be retried (this one is ${u.status.toLowerCase()}).`);
   const inspected = u.stages_done.includes('inspect');
-  if (!inspected) {
+  const downloaded = u.bytes_received >= u.size_bytes && !!(await stat(tempFile(id)).catch(() => null));
+  if (u.remote_source && !inspected && !downloaded) {
+    // Import from MEGA: download it again.
+    await VideoUpload.updateOne({ _id: id }, { status: 'UPLOADING', error: null, last_activity_at: new Date() });
+    const { queueMegaFetch } = await import('../megaImport');
+    await queueMegaFetch(id);
+  } else if (!inspected) {
     await VideoUpload.updateOne({ _id: id }, { status: 'UPLOADED', error: null });
     const { job } = await enqueueJob('upload.inspect', { uploadId: id }, { dedupeKey: `upload.inspect:${id}`, priority: 5 });
     await VideoUpload.updateOne({ _id: id }, { job_id: job._id });
@@ -836,7 +846,7 @@ export async function episodeVideoStates(animeId: string) {
     readyEpisodeIds(ids),
     VideoUpload.find(
         { 'match.episode_id': { $in: ids }, status: { $nin: ['CANCELLED', 'EXPIRED', 'DUPLICATE'] } },
-        { status: 1, 'match.episode_id': 1, error: 1, created_at: 1 },
+        { status: 1, 'match.episode_id': 1, error: 1, created_at: 1, bytes_received: 1, size_bytes: 1, 'remote_source.kind': 1, original_filename: 1 },
     )
         .sort({ created_at: 1 })
         .lean(),
@@ -867,6 +877,7 @@ export async function episodeVideoStates(animeId: string) {
             state,
             uploadId: up?._id ?? null,
             uploadError: up?.error ?? null,
+            upload: up ? { status: up.status, source: up.remote_source?.kind ?? 'BROWSER', fileName: up.original_filename, percent: up.size_bytes ? Math.floor((up.bytes_received / up.size_bytes) * 100) : 0 } : null,
           };
         })
         .sort((a, b) => a.seasonNumber - b.seasonNumber || a.number - b.number),
