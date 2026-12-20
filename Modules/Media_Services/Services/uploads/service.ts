@@ -125,6 +125,17 @@ export interface CreateUploadInput {
   replaceExisting?: boolean;
 }
 
+/** Reserves the file at full size so chunks can land anywhere. */
+async function reserveTempFile(id: string, sizeBytes: number) {
+  await mkdir(path.join(mediaRoot(), TEMP_DIR), { recursive: true });
+  const fh = await open(tempFile(id), 'w');
+  try {
+    await fh.truncate(sizeBytes);
+  } finally {
+    await fh.close();
+  }
+}
+
 /** Starts an upload, or returns the unfinished one for the same file so the browser can resume it. */
 export async function createUpload(input: CreateUploadInput, userId: string) {
   const ext = extOf(input.fileName);
@@ -136,6 +147,13 @@ export async function createUpload(input: CreateUploadInput, userId: string) {
   const fingerprint = createHash('sha256').update(`${relativePath}\0${input.sizeBytes}\0${input.lastModified ?? ''}\0${input.episodeId ?? ''}`).digest('hex');
   const existing = await VideoUpload.findOne({ uploaded_by: userId, fingerprint, status: { $in: ['UPLOADING', 'FAILED'] }, stages_done: { $size: 0 } }).sort({ created_at: -1 });
   if (existing && existing.status === 'UPLOADING') {
+    // The partial file can be gone (a redeploy empties the server's disk): receive it again from the start.
+    if (!(await stat(tempFile(existing._id)).catch(() => null))) {
+      await reserveTempFile(existing._id, input.sizeBytes);
+      existing.received_chunks = [];
+      existing.bytes_received = 0;
+    }
+    if (input.replaceExisting !== undefined) existing.replace_existing = input.replaceExisting;
     existing.last_activity_at = new Date();
     await existing.save();
     return { upload: (await withTitles([existing.toObject()]))[0]!, resumed: true };
@@ -170,11 +188,7 @@ export async function createUpload(input: CreateUploadInput, userId: string) {
     replace_existing: !!input.replaceExisting,
     uploaded_by: userId,
   });
-  await mkdir(path.join(mediaRoot(), TEMP_DIR), { recursive: true });
-  // Reserve the file at full size so chunks can land anywhere.
-  const fh = await open(tempFile(upload._id), 'w');
-  await fh.truncate(input.sizeBytes);
-  await fh.close();
+  await reserveTempFile(upload._id, input.sizeBytes);
   metrics.inc('uploads_started_total');
   return { upload: (await withTitles([upload.toObject()]))[0]!, resumed: false };
 }
@@ -479,6 +493,21 @@ async function reviewDecision(u: IVideoUpload, manual = false): Promise<{ ok: bo
   return { ok: !reasons.length, reasons };
 }
 
+/**
+ * An earlier upload of the same file that makes this one pointless.
+ * When an admin chose the episode, only that episode's latest video counts, and
+ * only while it is still there: the same file may go to another episode, or be
+ * sent again after its video was replaced or removed.
+ */
+async function findDuplicate(u: IVideoUpload) {
+  const earlier = { _id: { $ne: u._id }, status: { $in: ['QUEUED', 'PROCESSING', 'READY'] as UploadStatus[] } };
+  if (u.match.status !== 'MANUAL') return VideoUpload.findOne({ ...earlier, sha256: u.sha256 }, { match: 1 }).lean();
+  const latest = await VideoUpload.findOne({ ...earlier, 'match.episode_id': u.match.episode_id }, { match: 1, sha256: 1, status: 1, streaming_asset_ids: 1 }).sort({ completed_at: -1, created_at: -1 }).lean();
+  if (!latest || latest.sha256 !== u.sha256) return null;
+  if (latest.status === 'READY' && !(await StreamingAsset.exists({ _id: { $in: latest.streaming_asset_ids }, is_active: true }))) return null;
+  return latest;
+}
+
 /** upload.inspect: checksum, duplicate check, ffprobe validation, re-match, then process or ask for review. */
 async function inspect(ctx: JobContext<{ uploadId: string }>) {
   const u = await VideoUpload.findById(ctx.payload.uploadId);
@@ -499,7 +528,7 @@ async function inspect(ctx: JobContext<{ uploadId: string }>) {
     const head = headBuf.subarray(0, bytesRead).toString('latin1');
     if (/^\s*(<!doctype html|<html|#EXTM3U|<\?xml|<MPD)/i.test(head)) throw new NonRetryableJobError('This is a web page or a stream playlist, not a video file.');
     u.sha256 = await sha256File(file, ctx.signal);
-    const dup = await VideoUpload.findOne({ _id: { $ne: u._id }, sha256: u.sha256, status: { $in: ['QUEUED', 'PROCESSING', 'READY'] } }, { _id: 1, match: 1 }).lean();
+    const dup = await findDuplicate(u);
     await ctx.progress({ message: 'Reading the video' });
     const p = await probeDetailed(file).catch((e: Error) => {
       throw new NonRetryableJobError(e.message);
@@ -520,7 +549,7 @@ async function inspect(ctx: JobContext<{ uploadId: string }>) {
       u.status = 'DUPLICATE';
       u.duplicate_of = dup._id;
       u.stage = null;
-      u.error = 'The same file was already uploaded.';
+      u.error = dup.match.episode_id === u.match.episode_id ? 'This file is already this episode’s video.' : 'The same file was already uploaded.';
       await u.save();
       await removeTempFiles(u.toObject());
       metrics.inc('uploads_duplicates_total');
@@ -781,13 +810,8 @@ export async function episodeVideoStates(animeId: string) {
   const ids = episodes.map((e) => e._id);
   const { readyEpisodeIds } = await import('../../../Integrations_Services/Services/catalogSync');
 
-  // ✅ أي StreamingAsset نشط (HLS / DASH / MP4 / EMBED) يُعتبر "فيديو موجود".
-  const activeAssets = await StreamingAsset.find(
-      { episode_id: { $in: ids }, is_active: true },
-      { episode_id: 1 },
-  ).lean();
-  const hasAnyAsset = new Set(activeAssets.map((a) => a.episode_id));
-
+  // Uploads, links and embeds all count here: readyEpisodeIds is the one rule the
+  // admin list, the website and the app share.
   const [ready, uploads] = await Promise.all([
     readyEpisodeIds(ids),
     VideoUpload.find(
@@ -805,9 +829,7 @@ export async function episodeVideoStates(animeId: string) {
     episodes: episodes
         .map((e) => {
           const up = latest.get(e._id);
-          // ✅ READY لو فيه Upload جاهز أو أي Asset نشط (لينك/إمبيد/رفع).
-          const isReady = ready.has(e._id) || hasAnyAsset.has(e._id);
-          const state = isReady
+          const state = ready.has(e._id)
               ? 'READY'
               : up && ['UPLOADING', 'UPLOADED', 'INSPECTING', 'QUEUED', 'PROCESSING'].includes(up.status)
                   ? 'PROCESSING'

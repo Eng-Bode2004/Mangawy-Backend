@@ -256,7 +256,9 @@ async function airing(ctx: JobContext<AiringPayload>) {
 /** Episode ids that have a playable video (AVAILABLE asset from an active provider). */
 export async function readyEpisodeIds(episodeIds?: string[]): Promise<Set<string>> {
   const providers = (await ContentProvider.find({ is_active: true }, { _id: 1 }).lean()).map((p) => p._id);
-  const filter: Record<string, unknown> = { is_active: true, availability: 'AVAILABLE', provider_id: { $in: providers } };
+  // Embeds and fresh links stay UNKNOWN until (or unless) something checks them, and they play:
+  // only a video file that was checked and found missing does not count. Embeds are never checked.
+  const filter: Record<string, unknown> = { is_active: true, provider_id: { $in: providers }, $or: [{ protocol: 'EMBED' }, { availability: { $ne: 'UNAVAILABLE' } }] };
   if (episodeIds) filter.episode_id = { $in: episodeIds };
   return new Set((await StreamingAsset.distinct('episode_id', filter)) as string[]);
 }
