@@ -297,16 +297,18 @@ export async function moveToStorage(target: IStorageProvider, key: string, opts:
   return { files: files.length, bytes };
 }
 
-/** Removes a file or package from storage (best effort). */
+/** Removes a file or package from storage. Throws when storage refuses, so nothing is reported deleted that is still there. */
 export async function deleteFromStorage(p: IStorageProvider, key: string, opts: { visibility: Visibility; folder?: boolean }) {
   if (p.provider_type === 'LOCAL') {
     await rm(localPath(key), { recursive: !!opts.folder, force: true });
     return;
   }
-  if (!isManagedBucket(p)) return;
+  if (!isManagedBucket(p)) throw new Error(`No credentials for storage "${p.name}"`);
   const s3 = s3Client();
+  // A copy left on the server by a move that did not finish.
+  await rm(localPath(key), { recursive: !!opts.folder, force: true });
   if (!opts.folder) {
-    await s3.delete(bucketKey(key, opts.visibility)).catch(() => undefined);
+    await s3.delete(bucketKey(key, opts.visibility));
     return;
   }
   const prefix = `${bucketKey(key, opts.visibility)}/`;
@@ -314,7 +316,7 @@ export async function deleteFromStorage(p: IStorageProvider, key: string, opts: 
     const page = await s3.list({ prefix, maxKeys: 1000 });
     const keys = (page.contents ?? []).map((c) => c.key);
     if (!keys.length) return;
-    await Promise.all(keys.map((k) => s3.delete(k).catch(() => undefined)));
+    for (let i = 0; i < keys.length; i += 50) await Promise.all(keys.slice(i, i + 50).map((k) => s3.delete(k)));
     if (!page.isTruncated) return;
   }
 }

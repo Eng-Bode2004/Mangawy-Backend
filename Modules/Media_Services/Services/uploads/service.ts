@@ -378,7 +378,7 @@ export async function cancelUpload(id: string) {
   return (await withTitles([u.toObject()]))[0]!;
 }
 
-async function removeTempFiles(u: Pick<IVideoUpload, '_id' | 'sidecar_subtitles'>) {
+export async function removeTempFiles(u: Pick<IVideoUpload, '_id' | 'sidecar_subtitles'>) {
   await rm(tempFile(u._id), { force: true });
   await rm(tempFile(u._id, 'thumb.jpg'), { force: true });
   for (const s of u.sidecar_subtitles) await rm(localPath(`${TEMP_DIR}/${s.temp_name}`), { force: true });

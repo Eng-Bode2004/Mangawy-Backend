@@ -14,6 +14,7 @@ import { recordAgreement, setProviderActive } from '../../Content_Access_Service
 import { DISCOVERY_KINDS } from '../../Integrations_Services/Services/anilist';
 import { catalogueCounts, missingVideoReport, possibleDuplicateTitles, syncStatus } from '../../Integrations_Services/Services/catalogSync';
 import { UPLOAD_STATUSES, MATCH_STATUSES } from '../Models';
+import { deleteEpisodeVideo } from '../Services/deleteVideo';
 import { checkMediaRoot } from '../Services/storage';
 import * as uploads from '../Services/uploads/service';
 
@@ -155,6 +156,12 @@ export function adminImportRouter() {
   r.post('/uploads/:id/assign', validate({ params: idParams, body: assignBody }), async (req, res) => {
     const out = await uploads.assignUpload(req.params.id as string, req.body, who(req));
     await audit(req, { action: 'uploads.assigned', targetType: 'video_upload', targetId: out.id, details: { episodeId: out.match.episodeId, replaceExisting: out.replaceExisting } });
+    res.json(out);
+  });
+  // The uploaded video of an episode, its files in storage included.
+  r.delete('/episodes/:id/video', authorize('streaming:manage'), validate({ params: idParams }), async (req, res) => {
+    const out = await deleteEpisodeVideo(req.params.id as string);
+    await audit(req, { action: 'uploads.video_deleted', targetType: 'anime_episode', targetId: out.episodeId, details: { ...out } });
     res.json(out);
   });
   r.post('/uploads/:id/retry', validate({ params: idParams }), async (req, res) => {

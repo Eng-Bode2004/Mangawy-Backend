@@ -15,10 +15,10 @@ import { MemoryMailer } from '../infrastructure/email/mailer';
 import { drainJobs, startJobWorker, stopJobWorker } from '../infrastructure/queue/jobs';
 import { initIdentity, type ExternalIdentity, type OAuthVerifier } from '../Modules/Identity_Services';
 import { initStreaming } from '../Modules/streaming';
-import { StreamingAsset } from '../Modules/Content_Access_Services/Models';
-import { VideoUpload } from '../Modules/Media_Services/Models';
+import { StreamingAsset, Subtitle } from '../Modules/Content_Access_Services/Models';
+import { MediaAsset, VideoUpload } from '../Modules/Media_Services/Models';
 import { generateTestSignal } from '../Modules/Media_Services/Services/packager';
-import { mediaRoot, prepareMediaRoot, storageError } from '../Modules/Media_Services/Services/storage';
+import { mediaRoot, prepareMediaRoot, setS3Client, storageError } from '../Modules/Media_Services/Services/storage';
 import { createApp } from '../server';
 
 process.env.DISABLE_RATE_LIMIT = '1';
@@ -257,4 +257,120 @@ describe('a server that cannot store videos', () => {
     const other = new Error('nope');
     expect(storageError(other)).toBe(other);
   });
+});
+
+describe('deleting an uploaded video', () => {
+  // A small S3-compatible bucket; `refuse` makes it answer deletes with AccessDenied.
+  const objects = new Map<string, Uint8Array>();
+  let refuse = false;
+  const startBucket = () =>
+    Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      async fetch(req) {
+        const url = new URL(req.url);
+        const key = decodeURIComponent(url.pathname.split('/').slice(2).join('/'));
+        if (req.method === 'GET' && url.searchParams.get('list-type') === '2') {
+          const found = [...objects.keys()].filter((k) => k.startsWith(url.searchParams.get('prefix') ?? ''));
+          // Two per page, so deleting a package takes several rounds.
+          return new Response(`<?xml version="1.0"?><ListBucketResult><Name>b</Name><IsTruncated>${found.length > 2}</IsTruncated>${found.slice(0, 2).map((k) => `<Contents><Key>${k}</Key><Size>1</Size></Contents>`).join('')}</ListBucketResult>`, { headers: { 'content-type': 'application/xml' } });
+        }
+        if (req.method === 'PUT') {
+          objects.set(key, new Uint8Array(await req.arrayBuffer()));
+          return new Response('', { headers: { etag: '"x"' } });
+        }
+        if (req.method === 'DELETE') {
+          if (refuse) return new Response('<Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>', { status: 403 });
+          objects.delete(key);
+          return new Response(null, { status: 204 });
+        }
+        const body = objects.get(key);
+        if (!body) return new Response('<Error><Code>NoSuchKey</Code></Error>', { status: 404 });
+        return new Response(req.method === 'HEAD' ? null : body, { headers: { 'content-length': String(body.length) } });
+      },
+    });
+
+  test('removes its files from the bucket and every record, and nothing of other episodes', async () => {
+    const s3 = startBucket();
+    const st = env.storage as { bucket: string; endpoint: string; accessKeyId: string; secretAccessKey: string };
+    const before = { ...st };
+    Object.assign(st, { bucket: 'b', endpoint: `http://127.0.0.1:${s3.port}`, accessKeyId: 'k', secretAccessKey: 's' });
+    setS3Client(null);
+    try {
+      const t = await addTitle('Delete Me', 'TV', 2);
+      const [one, two] = t.ids as [string, string];
+      const file = path.join(work, 'e.mp4');
+      await generateTestSignal(file, { seconds: 2, hue: 10, audioLanguages: ['ja'] });
+      const other = path.join(work, 'f.mp4');
+      await generateTestSignal(other, { seconds: 2, hue: 250, audioLanguages: ['ja'] });
+
+      expect((await api('DELETE', `/admin/import/episodes/${one}/video`)).status).toBe(404);
+
+      const up = await start(file, one);
+      await fetch(`${base}/api/v1/admin/import/uploads/${up.upload.id}/subtitles?filename=e.ar.srt&language=ar`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/octet-stream' }, body: '1\n00:00:00,000 --> 00:00:01,000\nمرحبا\n' });
+      expect(await send(up.upload, up.bytes)).toMatchObject({ status: 'READY', error: null });
+      const up2 = await start(other, two);
+      expect(await send(up2.upload, up2.bytes)).toMatchObject({ status: 'READY' });
+
+      const keysOf = (id: string) => [...objects.keys()].filter((k) => k.includes(`/${id}/`));
+      const kept = keysOf(two).sort();
+      expect(keysOf(one).length).toBeGreaterThan(4);
+      expect(keysOf(one).some((k) => k.endsWith('/subs/ar.vtt'))).toBe(true);
+      expect(keysOf(one).some((k) => k.startsWith('public/') && k.endsWith('thumbnail.jpg'))).toBe(true);
+
+      // Not while another upload for the episode is being processed.
+      await VideoUpload.updateOne({ _id: up.upload.id }, { status: 'PROCESSING' });
+      expect((await api('DELETE', `/admin/import/episodes/${one}/video`)).status).toBe(409);
+      await VideoUpload.updateOne({ _id: up.upload.id }, { status: 'READY' });
+
+      // Storage refuses: said plainly, the video no longer plays, and it can be retried.
+      refuse = true;
+      const failed = await api('DELETE', `/admin/import/episodes/${one}/video`);
+      expect(failed.status).toBe(503);
+      expect(failed.body.error.message).toContain('did not delete');
+      expect(keysOf(one).length).toBeGreaterThan(4);
+      expect(await adminStates(t.animeId)).toEqual(['MISSING_VIDEO', 'READY']);
+      refuse = false;
+
+      const done = await api('DELETE', `/admin/import/episodes/${one}/video`);
+      expect(done.status).toBe(200);
+      expect(done.body).toMatchObject({ deletedSubtitles: 1, otherSources: 0 });
+      expect(done.body.deletedVideos).toBeGreaterThan(0);
+      expect(keysOf(one)).toEqual([]);
+      expect(keysOf(two).sort()).toEqual(kept);
+
+      expect(await StreamingAsset.countDocuments({ episode_id: one })).toBe(0);
+      expect(await Subtitle.countDocuments({ episode_id: one })).toBe(0);
+      expect(await VideoUpload.countDocuments({ 'match.episode_id': one })).toBe(0);
+      expect(await MediaAsset.countDocuments({ storage_key: { $regex: one } })).toBe(0);
+      expect(await adminStates(t.animeId)).toEqual(['MISSING_VIDEO', 'READY']);
+      expect((await websiteReady('series')).find(([title]) => title === 'Delete Me')).toEqual(['Delete Me', 1]);
+
+      // The same file can be uploaded again.
+      const again = await start(file, one);
+      expect(await send(again.upload, again.bytes)).toMatchObject({ status: 'READY' });
+      expect(keysOf(one).length).toBeGreaterThan(4);
+    } finally {
+      refuse = false;
+      Object.assign(st, before);
+      setS3Client(null);
+      s3.stop(true);
+    }
+  }, 240_000);
+
+  test('keeps an embed on the same episode, and works with files on the server', async () => {
+    const t = await addTitle('Both Sources', 'MOVIE', 1);
+    const file = path.join(work, 'g.mp4');
+    await generateTestSignal(file, { seconds: 2, hue: 80, audioLanguages: ['ja'] });
+    expect((await api('POST', `/admin/catalog/episodes/${t.ids[0]}/embeds`, { url: 'https://player.example.com/e/9', languageCode: 'ja' })).status).toBeLessThan(300);
+    const up = await start(file, t.ids[0]!, { replaceExisting: true });
+    expect(await send(up.upload, up.bytes)).toMatchObject({ status: 'READY' });
+    const folder = path.join(mediaRoot(), 'anime', t.animeId, t.ids[0]!);
+    const files = async () => (await readdir(folder, { recursive: true, withFileTypes: true }).catch(() => [])).filter((f) => f.isFile()).length;
+    expect(await files()).toBeGreaterThan(3);
+    expect((await api('DELETE', `/admin/import/episodes/${t.ids[0]}/video`)).body).toMatchObject({ otherSources: 1 });
+    expect(await files()).toBe(0);
+    expect(await adminStates(t.animeId)).toEqual(['READY']);
+    expect((await api('DELETE', `/admin/import/episodes/${t.ids[0]}/video`, undefined, '')).status).toBe(401);
+  }, 120_000);
 });
