@@ -235,12 +235,22 @@ describe('videos kept in storage while they are converted', () => {
     for (let i = total - 1; i >= 0; i--) expect((await putChunk(id, i, bytes)).status).toBe(200);
     expect(inBucket(`media/_incoming/${id}/`).length).toBe(total);
     expect((await api('POST', `/admin/import/uploads/${id}/complete`)).status).toBe(200);
-    await drainJobs(240_000);
+    // The smallest backlog: ffmpeg waits for every finished segment to be sent before it gets more input.
+    process.env.UPLOAD_DISK_BACKLOG_BYTES = '1';
+    try {
+      await drainJobs(240_000);
+    } finally {
+      delete process.env.UPLOAD_DISK_BACKLOG_BYTES;
+    }
     const { peak, sawPart } = await disk();
 
     const u = (await api('GET', `/admin/import/uploads/${id}`)).body;
     expect(u).toMatchObject({ status: 'READY', error: null, staging: 'STORAGE' });
     expect(u.sha256).toBe(createHash('sha256').update(bytes).digest('hex'));
+    // Each step's time is recorded, in order.
+    const at = ['createdAt', 'uploadedAt', 'processingStartedAt', 'completedAt'].map((k) => Date.parse(u[k]));
+    expect(at.every((x) => Number.isFinite(x))).toBe(true);
+    expect([...at].sort((a, b) => a - b)).toEqual(at);
     // The received file never touched the disk, and nothing is left there or in _incoming.
     expect(sawPart).toBe(false);
     expect(peak).toBeLessThan(bytes.length);
@@ -264,6 +274,10 @@ describe('videos kept in storage while they are converted', () => {
     expect(play.status).toBe(201);
     const master = await (await fetch(play.body.source.url)).text();
     expect(master).toContain('#EXTM3U');
+    // The H.264 source keeps its own 720p picture; only a 360p version is encoded next to it.
+    expect(master).toContain('RESOLUTION=1280x720');
+    expect(master).toContain('RESOLUTION=640x360');
+    expect(master.match(/#EXT-X-STREAM-INF:/g)?.length).toBe(2);
   }, 300_000);
 
   test('a MEGA import is stored chunk by chunk and continues where it stopped', async () => {

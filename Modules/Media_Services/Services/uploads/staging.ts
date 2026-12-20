@@ -44,15 +44,30 @@ async function readChunk(id: string, index: number, from: number, to: number): P
   }
 }
 
-/** Bytes [start, end] (inclusive) of the staged file, chunk by chunk. */
+/** Chunks fetched ahead of the reader: one storage request at a time is far slower than the bucket. */
+const READ_AHEAD = 4;
+
+/** Bytes [start, end] (inclusive) of the staged file, chunk by chunk, a few chunks fetched ahead. */
 async function* readRange(u: Staged, start: number, end: number) {
-  let pos = start;
-  while (pos <= end) {
+  const pieces: { i: number; from: number; to: number }[] = [];
+  for (let pos = start; pos <= end; ) {
     const i = Math.floor(pos / u.chunk_size);
     const chunkStart = i * u.chunk_size;
     const until = Math.min(end, chunkStart + u.chunk_size - 1);
-    yield await readChunk(u._id, i, pos - chunkStart, until - chunkStart + 1);
+    pieces.push({ i, from: pos - chunkStart, to: until - chunkStart + 1 });
     pos = until + 1;
+  }
+  const inFlight: Promise<Uint8Array>[] = [];
+  let next = 0;
+  while (next < pieces.length || inFlight.length) {
+    while (inFlight.length < READ_AHEAD && next < pieces.length) {
+      const p = pieces[next++]!;
+      const read = readChunk(u._id, p.i, p.from, p.to);
+      // Not unhandled if the reader stops before reaching it.
+      read.catch(() => undefined);
+      inFlight.push(read);
+    }
+    yield await inFlight.shift()!;
   }
 }
 
@@ -94,7 +109,8 @@ export async function stagedIds(): Promise<string[]> {
 
 // ── Local reader for ffmpeg ────────────────────────────────────────────
 
-const open = new Map<string, Staged>();
+/** An open file, and what to wait for before each chunk is handed to ffmpeg. */
+const open = new Map<string, Staged & { gate?: () => Promise<void> }>();
 let server: ReturnType<typeof Bun.serve> | null = null;
 
 function reader() {
@@ -125,6 +141,7 @@ function reader() {
       const body = new ReadableStream<Uint8Array>({
         async pull(ctrl) {
           try {
+            await u.gate?.();
             const next = await parts.next();
             if (cancelled) return;
             if (next.done) ctrl.close();
@@ -145,9 +162,20 @@ function reader() {
   }));
 }
 
-/** A URL ffmpeg/ffprobe can read the staged file from, until `close()`. */
+/**
+ * A URL ffmpeg/ffprobe can read the staged file from, until `close()`.
+ * `throttle(wait)`: ffmpeg gets the next chunk only once `wait()` resolves (lets
+ * the server's small disk empty before ffmpeg writes more).
+ */
 export function openStaged(u: Staged) {
   const token = crypto.randomUUID();
-  open.set(token, { _id: u._id, size_bytes: u.size_bytes, chunk_size: u.chunk_size, total_chunks: u.total_chunks });
-  return { url: `http://127.0.0.1:${reader().port}/${token}`, close: () => void open.delete(token) };
+  const entry: Staged & { gate?: () => Promise<void> } = { _id: u._id, size_bytes: u.size_bytes, chunk_size: u.chunk_size, total_chunks: u.total_chunks };
+  open.set(token, entry);
+  return {
+    url: `http://127.0.0.1:${reader().port}/${token}`,
+    close: () => void open.delete(token),
+    throttle: (wait: () => Promise<void>) => {
+      entry.gate = wait;
+    },
+  };
 }

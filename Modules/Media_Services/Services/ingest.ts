@@ -44,6 +44,11 @@ export interface IngestOptions {
   sourceName?: string;
   /** The server's disk is small: only HLS is made, and its segments go to storage as they are finished. */
   streamToStorage?: boolean;
+  /**
+   * With streamToStorage: lets ingest hold back the source reader while finished
+   * segments wait to be sent (a copied picture is made faster than it is uploaded).
+   */
+  throttleSource?: (wait: () => Promise<void>) => void;
   protocols: Array<'HLS' | 'DASH' | 'MP4'>;
   /** Audio languages in source-stream order (ISO 639-1); read from the file when omitted. */
   audioLanguages?: string[];
@@ -82,6 +87,7 @@ export async function ingestEpisodeVideo(opts: IngestOptions) {
       const outDir = localPath(folderKey);
       const audioLanguages = opts.audioLanguages ?? [];
       const shipper = piecewise && protocol === 'HLS' ? shipSegments(outDir, folderKey, storage) : null;
+      if (shipper) opts.throttleSource?.(() => shipper.waitForRoom());
       const packaged =
         protocol === 'HLS'
           ? await packageHls(opts.sourceFile, outDir, { ladder: opts.ladder, audioLanguages }).finally(() => shipper?.stop())
@@ -146,7 +152,9 @@ function shipSegments(outDir: string, folderKey: string, storage: IStorageProvid
   let bytes = 0;
   let running = true;
   let failure: unknown = null;
-  const sweep = async (all: boolean) => {
+  /** Finished segments still on the disk, per quality folder. */
+  const finished = async (all: boolean) => {
+    const out: { dir: string; name: string; segs: string[] }[] = [];
     const variants = await readdir(outDir, { withFileTypes: true }).catch(() => []);
     for (const v of variants) {
       if (!v.isDirectory()) continue;
@@ -154,36 +162,64 @@ function shipSegments(outDir: string, folderKey: string, storage: IStorageProvid
       const segs = (await readdir(dir).catch(() => [] as string[]))
         .map((n) => ({ n, i: /^seg_(\d+)\.m4s$/.exec(n)?.[1] }))
         .filter((s): s is { n: string; i: string } => !!s.i)
-        .sort((a, b) => Number(a.i) - Number(b.i));
-      const ready = all ? segs : segs.slice(0, -1);
-      for (let k = 0; k < ready.length; k += 4) {
+        .sort((a, b) => Number(a.i) - Number(b.i))
+        .map((s) => s.n);
+      out.push({ dir, name: v.name, segs: all ? segs : segs.slice(0, -1) });
+    }
+    return out;
+  };
+  /** Sends what is finished; returns how many segments went. */
+  const sweep = async (all: boolean) => {
+    let sent = 0;
+    for (const v of await finished(all)) {
+      const dir = v.dir;
+      for (let k = 0; k < v.segs.length; k += 4) {
         await Promise.all(
-          ready.slice(k, k + 4).map(async ({ n }) => {
+          v.segs.slice(k, k + 4).map(async (n) => {
             const file = path.join(dir, n);
             const size = (await stat(file)).size;
             const key = `${folderKey}/${v.name}/${n}`;
             await s3Client().write(bucketKey(key), Bun.file(file), { type: contentTypeOf(key) });
             await rm(file, { force: true });
             bytes += size;
+            sent++;
           }),
         );
       }
     }
+    return sent;
   };
   const loop = (async () => {
     while (running) {
+      let sent = 0;
       try {
-        await sweep(false);
+        sent = await sweep(false);
       } catch (e) {
         // Tried again on the next round; remembered in case it keeps failing.
         failure = e;
       }
-      if (running) await Bun.sleep(500);
+      // Straight on while there is work; a short rest when ffmpeg has nothing new.
+      if (running && !sent) await Bun.sleep(300);
     }
   })();
   return {
     stop() {
       running = false;
+    },
+    /**
+     * Resolves once the finished segments waiting on the disk are under
+     * UPLOAD_DISK_BACKLOG_BYTES (24 MB), or after a minute at most: the source
+     * reader must not go quiet for long.
+     */
+    async waitForRoom() {
+      const limit = Number(process.env.UPLOAD_DISK_BACKLOG_BYTES ?? 24 * 1024 ** 2);
+      const until = Date.now() + 60_000;
+      while (running && Date.now() < until) {
+        let waiting = 0;
+        for (const v of await finished(false)) for (const n of v.segs) waiting += (await stat(path.join(v.dir, n)).catch(() => null))?.size ?? 0;
+        if (waiting <= limit) return;
+        await Bun.sleep(200);
+      }
     },
     /** After ffmpeg finished: the last segments, then the total sent. */
     async finish() {

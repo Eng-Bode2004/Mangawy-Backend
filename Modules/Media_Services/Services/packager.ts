@@ -2,7 +2,7 @@
 // HLS (fMP4 segments, several qualities, one audio rendition per language),
 // DASH (same ladder) and a progressive MP4. Needs ffmpeg + ffprobe on PATH
 // (or FFMPEG_PATH / FFPROBE_PATH). Runs where media is ingested, not per request.
-import { mkdir, rm } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 const FFMPEG = process.env.FFMPEG_PATH || 'ffmpeg';
@@ -24,6 +24,40 @@ export interface ProbeResult {
   height: number;
   /** One entry per audio stream, in order; ISO 639-1 where known. */
   audioLanguages: string[];
+  videoCodec: string;
+  pixFmt: string;
+  profile: string;
+  /** Whole file (video + audio), kbit/s; 0 when unknown. */
+  bitrateKbps: number;
+}
+
+/** x264 speed for the qualities that have to be encoded (FFMPEG_PRESET). */
+const preset = () => process.env.FFMPEG_PRESET || 'superfast';
+
+/**
+ * Can the source picture go into the stream as it is (no re-encoding)? Browsers
+ * and phones play 8-bit 4:2:0 H.264, which is what most anime files are. HEVC,
+ * 10-bit and very heavy files are encoded. UPLOAD_COPY_VIDEO=0 turns this off;
+ * UPLOAD_COPY_MAX_KBPS is the heaviest file kept as it is.
+ */
+export function canCopyVideo(info: Pick<ProbeResult, 'videoCodec' | 'pixFmt' | 'profile' | 'bitrateKbps'>) {
+  if (process.env.UPLOAD_COPY_VIDEO === '0') return false;
+  const maxKbps = Number(process.env.UPLOAD_COPY_MAX_KBPS ?? 16000);
+  return (
+    info.videoCodec === 'h264' &&
+    ['yuv420p', 'yuvj420p'].includes(info.pixFmt) &&
+    !/10|4:2:2|4:4:4/i.test(info.profile) &&
+    (!info.bitrateKbps || info.bitrateKbps <= maxKbps)
+  );
+}
+
+/** Smaller qualities made next to a copied source (UPLOAD_COPY_EXTRA_HEIGHTS, default 360). */
+function copyExtras(sourceHeight: number, ladder: Rung[]): Rung[] {
+  const heights = (process.env.UPLOAD_COPY_EXTRA_HEIGHTS ?? '360').split(',').map((s) => Number(s.trim())).filter((h) => h > 0);
+  return heights
+    .filter((h) => h < sourceHeight)
+    .sort((a, b) => a - b)
+    .map((h) => ladder.find((r) => r.height === h) ?? { height: h, videoKbps: Math.round(h * 2.2) });
 }
 
 /** Starting a process can fail briefly when the machine is short of memory; try a few times. */
@@ -70,16 +104,20 @@ export const toIso1 = (lang: string | undefined) => {
 
 export async function probe(file: string): Promise<ProbeResult> {
   const json = JSON.parse(await run(FFPROBE, ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', file])) as {
-    streams: { codec_type: string; width?: number; height?: number; tags?: { language?: string } }[];
-    format: { duration?: string };
+    streams: { codec_type: string; codec_name?: string; pix_fmt?: string; profile?: string; width?: number; height?: number; disposition?: { attached_pic?: number }; tags?: { language?: string } }[];
+    format: { duration?: string; bit_rate?: string };
   };
-  const video = json.streams.find((s) => s.codec_type === 'video');
+  const video = json.streams.find((s) => s.codec_type === 'video' && !s.disposition?.attached_pic) ?? json.streams.find((s) => s.codec_type === 'video');
   if (!video) throw new Error('The file has no video stream');
   return {
     durationSeconds: Math.round(Number(json.format.duration ?? 0)),
     width: video.width ?? 0,
     height: video.height ?? 0,
     audioLanguages: json.streams.filter((s) => s.codec_type === 'audio').map((s) => toIso1(s.tags?.language)),
+    videoCodec: video.codec_name ?? 'unknown',
+    pixFmt: video.pix_fmt ?? 'unknown',
+    profile: video.profile ?? '',
+    bitrateKbps: Math.round((Number(json.format.bit_rate) || 0) / 1000),
   };
 }
 
@@ -88,28 +126,76 @@ function ladderFor(sourceHeight: number, ladder: Rung[]) {
   return usable.length ? usable : [ladder[0]!];
 }
 
-function videoArgs(rungs: Rung[]) {
-  const split = rungs.length > 1 ? `[0:v]split=${rungs.length}${rungs.map((_, i) => `[s${i}]`).join('')};` : '[0:v]null[s0];';
-  const scales = rungs.map((r, i) => `[s${i}]scale=-2:${r.height}[v${i}]`).join(';');
-  const args = ['-filter_complex', split + scales];
-  rungs.forEach((_, i) => args.push('-map', `[v${i}]`));
-  args.push('-c:v', 'libx264', '-preset', 'veryfast', '-profile:v', 'main', '-pix_fmt', 'yuv420p', '-g', '48', '-keyint_min', '48', '-sc_threshold', '0');
-  rungs.forEach((r, i) => args.push(`-b:v:${i}`, `${r.videoKbps}k`, `-maxrate:v:${i}`, `${Math.round(r.videoKbps * 1.07)}k`, `-bufsize:v:${i}`, `${r.videoKbps * 1.5}k`));
+/** The video outputs, smallest first: encoded qualities, then (when copied) the source as it is. */
+interface VideoPlan {
+  encoded: Rung[];
+  copy: boolean;
+}
+
+function videoPlan(info: ProbeResult, ladder: Rung[], allowCopy: boolean): VideoPlan {
+  if (allowCopy && canCopyVideo(info)) return { encoded: copyExtras(info.height, ladder), copy: true };
+  return { encoded: ladderFor(info.height, ladder), copy: false };
+}
+
+function videoArgs(plan: VideoPlan) {
+  const { encoded, copy } = plan;
+  const args: string[] = [];
+  if (encoded.length) {
+    const split = encoded.length > 1 ? `[0:v:0]split=${encoded.length}${encoded.map((_, i) => `[s${i}]`).join('')};` : '[0:v:0]null[s0];';
+    const scales = encoded.map((r, i) => `[s${i}]scale=-2:${r.height},format=yuv420p[v${i}]`).join(';');
+    args.push('-filter_complex', split + scales);
+  }
+  encoded.forEach((r, i) => {
+    args.push('-map', `[v${i}]`, `-c:v:${i}`, 'libx264', `-preset:v:${i}`, preset(), `-profile:v:${i}`, 'main');
+    args.push(`-b:v:${i}`, `${r.videoKbps}k`, `-maxrate:v:${i}`, `${Math.round(r.videoKbps * 1.07)}k`, `-bufsize:v:${i}`, `${r.videoKbps * 1.5}k`, `-sc_threshold:v:${i}`, '0');
+    // Next to a copied source, key frames follow the source's so all qualities cut at the same moments.
+    if (copy) args.push(`-force_key_frames:v:${i}`, 'source', `-g:v:${i}`, '600');
+    else args.push(`-g:v:${i}`, '48', `-keyint_min:v:${i}`, '48');
+  });
+  if (copy) args.push('-map', '0:v:0', `-c:v:${encoded.length}`, 'copy');
   return args;
 }
 
+/**
+ * Some ffmpeg versions leave a copied quality out of master.m3u8 (or give it no
+ * bandwidth) when the source file does not state its bitrate. Puts it back, with
+ * the bandwidth estimated from the whole file.
+ */
+export async function ensureCopiedVariant(manifest: string, name: string, info: ProbeResult) {
+  let text = await readFile(manifest, 'utf8').catch(() => '');
+  if (!text) return;
+  const bandwidth = Math.max(1, info.bitrateKbps) * 1000;
+  const lines = text.split('\n');
+  const at = lines.findIndex((l) => l.trim() === `${name}/index.m3u8`);
+  if (at > 0 && lines[at - 1]!.startsWith('#EXT-X-STREAM-INF:')) {
+    const inf = lines[at - 1]!;
+    // Not AVERAGE-BANDWIDTH.
+    const bw = /([:,])BANDWIDTH=(\d+)/.exec(inf);
+    if (bw && Number(bw[2]) > 0) return;
+    lines[at - 1] = bw ? inf.replace(bw[0], `${bw[1]}BANDWIDTH=${bandwidth}`) : inf.replace('#EXT-X-STREAM-INF:', `#EXT-X-STREAM-INF:BANDWIDTH=${bandwidth},`);
+    text = lines.join('\n');
+  } else {
+    const audio = /AUDIO="([^"]+)"/.exec(text)?.[1];
+    text = `${text.trimEnd()}\n#EXT-X-STREAM-INF:BANDWIDTH=${bandwidth},RESOLUTION=${info.width}x${info.height}${audio ? `,AUDIO="${audio}"` : ''}\n${name}/index.m3u8\n`;
+  }
+  await writeFile(manifest, text);
+}
+
 /** HLS package: <outDir>/master.m3u8 + one folder per rendition. */
-export async function packageHls(input: string, outDir: string, opts: { ladder?: Rung[]; audioLanguages: string[] }) {
+export async function packageHls(input: string, outDir: string, opts: { ladder?: Rung[]; audioLanguages: string[]; copyVideo?: boolean }) {
   const info = await probe(input);
-  const rungs = ladderFor(info.height, opts.ladder ?? DEFAULT_LADDER);
+  const plan = videoPlan(info, opts.ladder ?? DEFAULT_LADDER, opts.copyVideo ?? true);
   await rm(outDir, { recursive: true, force: true });
   await mkdir(outDir, { recursive: true });
   const audio = opts.audioLanguages.length ? opts.audioLanguages : info.audioLanguages;
-  const args = ['-y', '-v', 'error', '-i', input, ...videoArgs(rungs)];
+  const args = ['-y', '-v', 'error', '-i', input, ...videoArgs(plan)];
   audio.forEach((_, i) => args.push('-map', `0:a:${i}`));
   args.push('-c:a', 'aac', '-b:a', '128k', '-ac', '2');
+  const heights = [...plan.encoded.map((r) => r.height), ...(plan.copy ? [info.height] : [])];
+  // Two outputs of the same height (an odd source height) need different folder names.
+  const names = heights.map((h, i) => (heights.indexOf(h) === i ? `${h}p` : `${h}p_${i}`));
   const map = [
-    ...rungs.map((r, i) => `v:${i},agroup:aud,name:${r.height}p`),
+    ...names.map((n, i) => `v:${i},agroup:aud,name:${n}`),
     ...audio.map((lang, i) => `a:${i},agroup:aud,language:${lang},name:audio_${lang}_${i}${i === 0 ? ',default:yes' : ''}`),
   ].join(' ');
   args.push(
@@ -118,7 +204,9 @@ export async function packageHls(input: string, outDir: string, opts: { ladder?:
     '-hls_segment_filename', `${outDir.replaceAll('\\', '/')}/%v/seg_%03d.m4s`, `${outDir.replaceAll('\\', '/')}/%v/index.m3u8`,
   );
   await run(FFMPEG, args);
-  return { manifest: path.join(outDir, 'master.m3u8'), info, rungs, audio };
+  const manifest = path.join(outDir, 'master.m3u8');
+  if (plan.copy) await ensureCopiedVariant(manifest, names[names.length - 1]!, info);
+  return { manifest, info, rungs: heights, audio, copiedVideo: plan.copy };
 }
 
 /** DASH package: <outDir>/manifest.mpd, one adaptation set per audio language. */
@@ -128,7 +216,7 @@ export async function packageDash(input: string, outDir: string, opts: { ladder?
   await rm(outDir, { recursive: true, force: true });
   await mkdir(outDir, { recursive: true });
   const audio = opts.audioLanguages.length ? opts.audioLanguages : info.audioLanguages;
-  const args = ['-y', '-v', 'error', '-i', input, ...videoArgs(rungs)];
+  const args = ['-y', '-v', 'error', '-i', input, ...videoArgs({ encoded: rungs, copy: false })];
   audio.forEach((_, i) => args.push('-map', `0:a:${i}`));
   args.push('-c:a', 'aac', '-b:a', '128k', '-ac', '2');
   audio.forEach((lang, i) => args.push(`-metadata:s:${rungs.length + i}`, `language=${toIso3(lang)}`));
@@ -138,10 +226,12 @@ export async function packageDash(input: string, outDir: string, opts: { ladder?
   return { manifest: path.join(outDir, 'manifest.mpd'), info, rungs, audio };
 }
 
-/** Progressive MP4 (first audio track), fast-start for streaming. */
-export async function packageMp4(input: string, outFile: string, height = 720) {
+/** Progressive MP4 (first audio track), fast-start for streaming. A playable H.264 source keeps its picture as it is. */
+export async function packageMp4(input: string, outFile: string, height = 720, opts: { copyVideo?: boolean } = {}) {
   await mkdir(path.dirname(outFile), { recursive: true });
-  await run(FFMPEG, ['-y', '-v', 'error', '-i', input, '-map', '0:v:0', '-map', '0:a:0?', '-vf', `scale=-2:'min(${height},ih)'`, '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', outFile]);
+  const copy = (opts.copyVideo ?? true) && canCopyVideo(await probe(input));
+  const video = copy ? ['-c:v', 'copy'] : ['-vf', `scale=-2:'min(${height},ih)'`, '-c:v', 'libx264', '-preset', preset(), '-pix_fmt', 'yuv420p'];
+  await run(FFMPEG, ['-y', '-v', 'error', '-i', input, '-map', '0:v:0', '-map', '0:a:0?', ...video, '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', outFile]);
   return { file: outFile, info: await probe(outFile) };
 }
 
@@ -156,7 +246,8 @@ export async function generateTestSignal(outFile: string, opts: { seconds: numbe
   langs.forEach((_, i) => args.push('-f', 'lavfi', '-i', `sine=frequency=${330 + i * 220}:sample_rate=48000:duration=${opts.seconds}`));
   args.push('-map', '0:v');
   langs.forEach((_, i) => args.push('-map', `${i + 1}:a`));
-  args.push('-vf', `hue=h=${opts.hue ?? 0}`, '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '96k');
+  // A key frame every 2 s, like real episodes, so a copied picture cuts into 4 s segments.
+  args.push('-vf', `hue=h=${opts.hue ?? 0}`, '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-g', '48', '-c:a', 'aac', '-b:a', '96k');
   langs.forEach((lang, i) => args.push(`-metadata:s:a:${i}`, `language=${toIso3(lang)}`));
   args.push(outFile);
   await run(FFMPEG, args);
@@ -194,6 +285,8 @@ export async function probeDetailed(file: string): Promise<DetailedProbe> {
       index: number;
       codec_type: string;
       codec_name?: string;
+      pix_fmt?: string;
+      profile?: string;
       width?: number;
       height?: number;
       channels?: number;
@@ -220,6 +313,9 @@ export async function probeDetailed(file: string): Promise<DetailedProbe> {
     bitrate: Number(json.format.bit_rate) || null,
     sizeBytes: Number(json.format.size) || null,
     videoCodec: video.codec_name ?? 'unknown',
+    pixFmt: video.pix_fmt ?? 'unknown',
+    profile: video.profile ?? '',
+    bitrateKbps: Math.round((Number(json.format.bit_rate) || 0) / 1000),
     frameRate: num && den ? Math.round((num / den) * 100) / 100 : null,
     audio: audio.map((s, i) => ({ index: i, codec: s.codec_name ?? 'unknown', language: toIso1(s.tags?.language), channels: s.channels ?? null, title: s.tags?.title ?? null })),
     subtitles: subs.map((s, i) => ({

@@ -197,6 +197,10 @@ export interface IVideoUpload {
   thumbnail_media_id: string | null;
   uploaded_by: string | null;
   last_activity_at: Date;
+  /** The whole file had arrived. */
+  uploaded_at: Date | null;
+  /** The latest conversion run began. */
+  processing_started_at: Date | null;
   completed_at: Date | null;
   created_at: Date;
   updated_at: Date;
@@ -252,6 +256,8 @@ const videoUploadSchema = new Schema<IVideoUpload>(
     thumbnail_media_id: { type: String, default: null },
     uploaded_by: ref('User', false),
     last_activity_at: { type: Date, required: true, default: () => new Date() },
+    uploaded_at: { type: Date, default: null },
+    processing_started_at: { type: Date, default: null },
     completed_at: { type: Date, default: null },
   },
   { ...tableOptions('video_uploads'), minimize: false },

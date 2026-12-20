@@ -96,6 +96,9 @@ export async function uploadDto(u: IVideoUpload) {
     streamingAssetIds: u.streaming_asset_ids,
     createdAt: u.created_at,
     updatedAt: u.updated_at,
+    /** When the whole file had arrived, conversion began, and the episode became playable. */
+    uploadedAt: u.uploaded_at ?? null,
+    processingStartedAt: u.processing_started_at ?? null,
     completedAt: u.completed_at,
   };
 }
@@ -266,6 +269,7 @@ export async function completeUpload(id: string) {
   }
   u.status = 'UPLOADED';
   u.last_activity_at = new Date();
+  u.uploaded_at = u.last_activity_at;
   await u.save();
   const { job } = await enqueueJob('upload.inspect', { uploadId: id }, { dedupeKey: `upload.inspect:${id}`, priority: 5 });
   await VideoUpload.updateOne({ _id: id }, { job_id: job._id });
@@ -629,9 +633,9 @@ async function inspect(ctx: JobContext<{ uploadId: string }>) {
 
 /** Where ffmpeg reads the received file: the temp file on disk, or the chunks in the bucket. */
 async function openSource(u: Pick<IVideoUpload, '_id' | 'staging' | 'size_bytes' | 'chunk_size' | 'total_chunks'>) {
-  if (u.staging !== 'STORAGE') return { path: tempFile(u._id), close: () => undefined, exists: async () => !!(await stat(tempFile(u._id)).catch(() => null)) };
+  if (u.staging !== 'STORAGE') return { path: tempFile(u._id), close: () => undefined, exists: async () => !!(await stat(tempFile(u._id)).catch(() => null)), throttle: undefined };
   const s = openStaged(u);
-  return { path: s.url, close: s.close, exists: () => stagedExists(u) };
+  return { path: s.url, close: s.close, exists: () => stagedExists(u), throttle: s.throttle };
 }
 
 /** Makes the processed episode playable: license and access rule for the title, published episode. */
@@ -706,7 +710,7 @@ async function processUpload(ctx: JobContext<{ uploadId: string }>) {
     done.add(stage);
     await VideoUpload.updateOne({ _id: u._id }, { $addToSet: { stages_done: stage }, $set: extra });
   };
-  await VideoUpload.updateOne({ _id: u._id }, { status: 'PROCESSING', error: null, $inc: { attempts: 1 } });
+  await VideoUpload.updateOne({ _id: u._id }, { status: 'PROCESSING', error: null, processing_started_at: new Date(), $inc: { attempts: 1 } });
   try {
     let step = 0;
     for (const stage of stages) {
@@ -750,6 +754,7 @@ async function processUpload(ctx: JobContext<{ uploadId: string }>) {
           sourceName: u.original_filename,
           // Little disk: segments go to storage as they are made.
           streamToStorage: u.staging === 'STORAGE',
+          throttleSource: src.throttle,
           protocols: env.uploads.protocols,
           audioLanguages: audio.length ? audio.map((l, i) => (l === 'und' ? (i === 0 ? 'ja' : 'und') : l)) : undefined,
           ladder: UPLOAD_LADDER,
