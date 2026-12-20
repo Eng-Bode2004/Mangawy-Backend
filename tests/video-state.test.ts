@@ -1,0 +1,197 @@
+// "Does this title have a video?" as the admin list, the admin title page and
+// the website's Ready filter all answer it, for embeds, links and uploads; and
+// uploads that are resumed after the server lost the partial file or that send
+// the same file again. Requires ffmpeg.
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
+import { mkdir, readFile, rm } from 'node:fs/promises';
+import type { Server } from 'node:http';
+import path from 'node:path';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import { env } from '../config/env';
+import { AppError } from '../common/errors';
+import { connectMongo, disconnectMongo } from '../infrastructure/database/mongo';
+import { MemoryMailer } from '../infrastructure/email/mailer';
+import { drainJobs, startJobWorker, stopJobWorker } from '../infrastructure/queue/jobs';
+import { initIdentity, type ExternalIdentity, type OAuthVerifier } from '../Modules/Identity_Services';
+import { initStreaming } from '../Modules/streaming';
+import { StreamingAsset } from '../Modules/Content_Access_Services/Models';
+import { generateTestSignal } from '../Modules/Media_Services/Services/packager';
+import { createApp } from '../server';
+
+process.env.DISABLE_RATE_LIMIT = '1';
+
+class NoOAuth implements OAuthVerifier {
+  async verify(): Promise<ExternalIdentity> {
+    throw new AppError('INVALID_TOKEN', 'not used');
+  }
+}
+
+type Json = Record<string, any>;
+let mongo: MongoMemoryServer;
+let server: Server;
+let base = '';
+let token = '';
+const mailer = new MemoryMailer();
+const work = path.resolve('.test-video-state');
+
+async function api(method: string, p: string, body?: unknown, auth = token): Promise<{ status: number; body: Json }> {
+  const res = await fetch(`${base}/api/v1${p}`, {
+    method,
+    headers: { 'content-type': 'application/json', ...(auth ? { authorization: `Bearer ${auth}` } : {}) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await res.text();
+  return { status: res.status, body: text ? JSON.parse(text) : {} };
+}
+
+async function addTitle(title: string, format: 'TV' | 'MOVIE', episodes: number) {
+  const a = await api('POST', '/admin/catalog/anime', { title, format, status: 'FINISHED', is_published: true });
+  const animeId = a.body.anime._id as string;
+  const s = await api('POST', `/admin/catalog/anime/${animeId}/seasons`, { season_number: 1 });
+  const ids: string[] = [];
+  for (let n = 1; n <= episodes; n++) ids.push((await api('POST', `/admin/catalog/seasons/${s.body._id}/episodes`, { episode_number: n, is_published: true })).body._id);
+  return { animeId, ids };
+}
+
+const adminStates = async (animeId: string) => ((await api('GET', `/admin/catalog/anime/${animeId}`)).body.seasons[0].episodes as Json[]).map((e) => e.videoState);
+const adminList = async (video: string) => ((await api('GET', `/admin/catalog/anime?video=${video}`)).body.items as Json[]).map((i) => i.title).sort();
+const websiteReady = async (kind: string) => ((await api('GET', `/catalog/anime?kind=${kind}&available=true&lang=en`, undefined, '')).body.items as Json[]).map((i) => [i.title, i.playableEpisodes]);
+
+async function start(file: string, episodeId: string, over: Json = {}) {
+  const bytes = new Uint8Array(await readFile(file));
+  const r = await api('POST', '/admin/import/uploads', { fileName: path.basename(file), sizeBytes: bytes.length, lastModified: 1, episodeId, ...over });
+  return { status: r.status, upload: r.body.upload as Json, resumed: r.body.resumed as boolean, bytes };
+}
+async function send(u: Json, bytes: Uint8Array) {
+  for (let i = 0; i < u.totalChunks; i++) {
+    if (u.receivedChunks.includes(i)) continue;
+    const chunk = bytes.subarray(i * u.chunkSize, Math.min(bytes.length, (i + 1) * u.chunkSize));
+    const r = await fetch(`${base}/api/v1/admin/import/uploads/${u.id}/chunks/${i}`, { method: 'PUT', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/octet-stream', 'x-chunk-sha256': createHash('sha256').update(chunk).digest('hex') }, body: chunk });
+    if (r.status !== 200) return r.status;
+  }
+  const done = await api('POST', `/admin/import/uploads/${u.id}/complete`);
+  if (done.status !== 200) return done.status;
+  await drainJobs(120_000);
+  return (await api('GET', `/admin/import/uploads/${u.id}`)).body;
+}
+
+beforeAll(async () => {
+  await rm(work, { recursive: true, force: true });
+  await mkdir(work, { recursive: true });
+  // Its own media folder: never the developer's real one.
+  (env.streaming as { mediaRoot: string }).mediaRoot = path.join(work, 'media');
+  (env.streaming as { defaultCountry: string }).defaultCountry = 'EG';
+  mongo = await MongoMemoryServer.create({ instance: { args: ['--wiredTigerCacheSizeGB', '0.25'] } });
+  await connectMongo(mongo.getUri('mangawy_video_state_test'));
+  await initIdentity();
+  await initStreaming();
+  const app = createApp({ mailer, oauth: new NoOAuth() });
+  await new Promise<void>((resolve) => {
+    server = app.listen(0, () => resolve());
+  });
+  const addr = server.address();
+  base = `http://127.0.0.1:${typeof addr === 'object' && addr ? addr.port : 0}`;
+  const step1 = await api('POST', '/admin/auth/login', { email: 'mangawyplatform@gmail.com', password: 'Owner-pass-12345' }, '');
+  const step2 = await api('POST', '/admin/auth/verify-code', { challengeToken: step1.body.challengeToken, code: mailer.last('ADMIN_LOGIN')!.code }, '');
+  token = step2.body.accessToken;
+  expect(token).toBeString();
+  startJobWorker({ concurrency: 1 });
+}, 120_000);
+
+afterAll(async () => {
+  await stopJobWorker();
+  server?.close();
+  await disconnectMongo();
+  await mongo?.stop();
+  await rm(work, { recursive: true, force: true });
+});
+
+describe('embeds and links count as video', () => {
+  test('a movie with an embed is ready in the admin and on the website straight away', async () => {
+    const movie = await addTitle('Embedded Movie', 'MOVIE', 1);
+    expect(await websiteReady('movie')).toEqual([]);
+    expect((await api('POST', `/admin/catalog/episodes/${movie.ids[0]}/embeds`, { url: 'https://partner.example.com/e/movie-1', languageCode: 'ja' })).status).toBe(201);
+
+    expect(await adminStates(movie.animeId)).toEqual(['READY']);
+    expect(await adminList('complete')).toEqual(['Embedded Movie']);
+    const list = await api('GET', '/admin/catalog/anime?kind=movie');
+    expect(list.body.items[0]).toMatchObject({ title: 'Embedded Movie', episodes: 1, episodesWithVideo: 1 });
+    expect(list.body.counts).toMatchObject({ withVideo: 1, episodesWithVideo: 1 });
+    expect(await websiteReady('movie')).toEqual([['Embedded Movie', 1]]);
+
+    // Embeds marked unavailable by the old page check still play, so they still count.
+    await StreamingAsset.updateMany({ episode_id: movie.ids[0] }, { availability: 'UNAVAILABLE' });
+    expect(await adminStates(movie.animeId)).toEqual(['READY']);
+  });
+
+  test('series count per episode; removed links and dead video files do not count', async () => {
+    const series = await addTitle('Linked Series', 'TV', 3);
+    const link = await api('POST', `/admin/catalog/episodes/${series.ids[0]}/links`, { url: 'https://cdn.example.com/1/index.m3u8', languageCode: 'ja' });
+    const embed = await api('POST', `/admin/catalog/episodes/${series.ids[1]}/embeds`, { url: 'https://partner.example.com/e/2', languageCode: 'ja' });
+    expect(await adminStates(series.animeId)).toEqual(['READY', 'READY', 'MISSING_VIDEO']);
+    expect(await websiteReady('series')).toEqual([['Linked Series', 2]]);
+
+    await StreamingAsset.updateOne({ _id: link.body.assetId }, { availability: 'UNAVAILABLE' });
+    await api('DELETE', `/admin/catalog/links/${embed.body.assetId}`);
+    expect(await adminStates(series.animeId)).toEqual(['MISSING_VIDEO', 'MISSING_VIDEO', 'MISSING_VIDEO']);
+    expect(await websiteReady('series')).toEqual([]);
+  });
+});
+
+describe('uploads from the Anime page', () => {
+  test('an uploaded video is ready once streaming is confirmed, and not before', async () => {
+    const t = await addTitle('Uploaded Movie', 'MOVIE', 2);
+    const a = path.join(work, 'a.mp4');
+    await generateTestSignal(a, { seconds: 2, hue: 10, audioLanguages: ['ja'] });
+    const first = await start(a, t.ids[0]!);
+    expect(await send(first.upload, first.bytes)).toMatchObject({ status: 'READY', error: null });
+    expect(await adminStates(t.animeId)).toEqual(['MISSING_VIDEO', 'MISSING_VIDEO']);
+    expect((await api('GET', '/admin/import/overview')).body.rights.active).toBe(false);
+
+    expect((await api('POST', '/admin/import/rights', { reference: 'TEST-OWN-UPLOADS', territories: ['WW'], expiresAt: new Date(Date.now() + 86400_000 * 30).toISOString() })).status).toBe(200);
+    expect(await adminStates(t.animeId)).toEqual(['READY', 'MISSING_VIDEO']);
+    expect((await websiteReady('movie')).find(([title]) => title === 'Uploaded Movie')).toEqual(['Uploaded Movie', 1]);
+
+    // The same file again for the same episode changes nothing and says so.
+    const again = await start(a, t.ids[0]!, { lastModified: 2, replaceExisting: true });
+    expect(await send(again.upload, again.bytes)).toMatchObject({ status: 'DUPLICATE', duplicateOf: first.upload.id, error: expect.stringContaining('already this episode') });
+    // For another episode the admin chose, it is a real upload.
+    const other = await start(a, t.ids[1]!, { lastModified: 2 });
+    expect(await send(other.upload, other.bytes)).toMatchObject({ status: 'READY' });
+    expect(await adminStates(t.animeId)).toEqual(['READY', 'READY']);
+
+    // Replaced by B, then back to A: both are processed.
+    const b = path.join(work, 'b.mp4');
+    await generateTestSignal(b, { seconds: 2, hue: 200, audioLanguages: ['ja'] });
+    const toB = await start(b, t.ids[0]!, { replaceExisting: true });
+    expect(await send(toB.upload, toB.bytes)).toMatchObject({ status: 'READY' });
+    const backToA = await start(a, t.ids[0]!, { lastModified: 3, replaceExisting: true });
+    expect(await send(backToA.upload, backToA.bytes)).toMatchObject({ status: 'READY' });
+  }, 180_000);
+
+  test('an upload resumes from the start when the server lost the partial file', async () => {
+    const t = await addTitle('Resumed Movie', 'MOVIE', 1);
+    const file = path.join(work, 'c.mp4');
+    await generateTestSignal(file, { seconds: 2, hue: 90, audioLanguages: ['ja'] });
+    const u = env.uploads as { chunkBytes: number };
+    const chunkBytes = u.chunkBytes;
+    u.chunkBytes = 8 * 1024;
+    try {
+      const first = await start(file, t.ids[0]!);
+      expect(first.upload.totalChunks).toBeGreaterThan(1);
+      const chunk = first.bytes.subarray(0, first.upload.chunkSize);
+      const put = await fetch(`${base}/api/v1/admin/import/uploads/${first.upload.id}/chunks/0`, { method: 'PUT', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/octet-stream' }, body: chunk });
+      expect(put.status).toBe(200);
+      // Normal resume keeps what arrived.
+      expect((await start(file, t.ids[0]!)).upload.receivedChunks).toEqual([0]);
+      // A redeploy empties the disk.
+      await rm(path.join(work, 'media', '_uploads'), { recursive: true, force: true });
+      const resumed = await start(file, t.ids[0]!);
+      expect(resumed).toMatchObject({ resumed: true, upload: { id: first.upload.id, receivedChunks: [], bytesReceived: 0 } });
+      expect(await send(resumed.upload, resumed.bytes)).toMatchObject({ status: 'READY' });
+    } finally {
+      u.chunkBytes = chunkBytes;
+    }
+  }, 120_000);
+});
