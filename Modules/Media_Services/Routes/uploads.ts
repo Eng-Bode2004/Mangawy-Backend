@@ -14,6 +14,7 @@ import { recordAgreement, setProviderActive } from '../../Content_Access_Service
 import { DISCOVERY_KINDS } from '../../Integrations_Services/Services/anilist';
 import { catalogueCounts, missingVideoReport, possibleDuplicateTitles, syncStatus } from '../../Integrations_Services/Services/catalogSync';
 import { UPLOAD_STATUSES, MATCH_STATUSES } from '../Models';
+import { checkMediaRoot } from '../Services/storage';
 import * as uploads from '../Services/uploads/service';
 
 const uuid = z.uuid();
@@ -69,8 +70,8 @@ export function adminImportRouter() {
 
   // Dashboard numbers.
   r.get('/overview', async (_req, res) => {
-    const [catalogue, uploadStats, jobs, rights] = await Promise.all([catalogueCounts(), uploads.uploadStats(), jobStats(), uploads.uploadRightsStatus()]);
-    res.json({ catalogue, uploads: uploadStats, jobs, rights, limits: { maxFileBytes: env.uploads.maxFileBytes, chunkBytes: env.uploads.chunkBytes, protocols: env.uploads.protocols } });
+    const [catalogue, uploadStats, jobs, rights, storage] = await Promise.all([catalogueCounts(), uploads.uploadStats(), jobStats(), uploads.uploadRightsStatus(), checkMediaRoot()]);
+    res.json({ catalogue, uploads: uploadStats, jobs, rights, storage, limits: { maxFileBytes: env.uploads.maxFileBytes, chunkBytes: env.uploads.chunkBytes, protocols: env.uploads.protocols } });
   });
   r.get('/storage', async (_req, res) => res.json(await uploads.storageUsage()));
 

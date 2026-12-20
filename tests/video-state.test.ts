@@ -4,7 +4,7 @@
 // the same file again. Requires ffmpeg.
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, rm } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import type { Server } from 'node:http';
 import path from 'node:path';
 import { MongoMemoryServer } from 'mongodb-memory-server';
@@ -16,7 +16,9 @@ import { drainJobs, startJobWorker, stopJobWorker } from '../infrastructure/queu
 import { initIdentity, type ExternalIdentity, type OAuthVerifier } from '../Modules/Identity_Services';
 import { initStreaming } from '../Modules/streaming';
 import { StreamingAsset } from '../Modules/Content_Access_Services/Models';
+import { VideoUpload } from '../Modules/Media_Services/Models';
 import { generateTestSignal } from '../Modules/Media_Services/Services/packager';
+import { mediaRoot, prepareMediaRoot, storageError } from '../Modules/Media_Services/Services/storage';
 import { createApp } from '../server';
 
 process.env.DISABLE_RATE_LIMIT = '1';
@@ -194,4 +196,65 @@ describe('uploads from the Anime page', () => {
       u.chunkBytes = chunkBytes;
     }
   }, 120_000);
+});
+
+describe('a server that cannot store videos', () => {
+  test('says why, leaves no stuck upload, and uses the temporary folder after a restart', async () => {
+    const t = await addTitle('Unwritable', 'MOVIE', 1);
+    const file = path.join(work, 'd.mp4');
+    await generateTestSignal(file, { seconds: 2, hue: 150, audioLanguages: ['ja'] });
+    const st = env.streaming as { mediaRoot: string };
+    const real = st.mediaRoot;
+    // A path that exists but cannot hold files, like a volume this process may not write to.
+    st.mediaRoot = path.join(work, 'blocked');
+    await writeFile(st.mediaRoot, 'not a folder');
+    try {
+      const bytes = await readFile(file);
+      const failed = await api('POST', '/admin/import/uploads', { fileName: 'd.mp4', sizeBytes: bytes.length, episodeId: t.ids[0] });
+      expect(failed.status).toBe(503);
+      expect(failed.body.error.code).toBe('STORAGE_UNAVAILABLE');
+      expect(failed.body.error.message).toContain(st.mediaRoot);
+      expect(failed.body.error.message).toContain('MEDIA_ROOT');
+      expect(await VideoUpload.countDocuments({ 'match.episode_id': t.ids[0] })).toBe(0);
+      expect(await adminStates(t.animeId)).toEqual(['MISSING_VIDEO']);
+      expect((await api('GET', '/admin/import/overview')).body.storage).toMatchObject({ ok: false, path: st.mediaRoot });
+
+      // Start-up checks the folder by writing to it, and falls back.
+      expect(await prepareMediaRoot()).toContain('not writable');
+      expect(mediaRoot()).not.toBe(st.mediaRoot);
+      expect((await readdir(mediaRoot())).filter((n) => n.startsWith('.write-check'))).toEqual([]);
+      expect((await api('GET', '/admin/import/overview')).body.storage).toMatchObject({ ok: true, usingFallback: true });
+      const up = await start(file, t.ids[0]!);
+      expect(await send(up.upload, up.bytes)).toMatchObject({ status: 'READY', error: null });
+      expect(await adminStates(t.animeId)).toEqual(['READY']);
+      await rm(path.join(mediaRoot(), 'anime', t.animeId), { recursive: true, force: true });
+    } finally {
+      st.mediaRoot = real;
+      expect(await prepareMediaRoot()).toBeNull();
+    }
+    expect(mediaRoot()).toBe(path.resolve(real));
+  }, 120_000);
+
+  test('a file too big for the free space is refused before it is sent', async () => {
+    const t = await addTitle('Huge', 'MOVIE', 1);
+    const u = env.uploads as { maxFileBytes: number };
+    const max = u.maxFileBytes;
+    u.maxFileBytes = Number.MAX_SAFE_INTEGER;
+    try {
+      const r = await api('POST', '/admin/import/uploads', { fileName: 'huge.mkv', sizeBytes: 2 ** 50, episodeId: t.ids[0] });
+      expect(r.status).toBe(503);
+      expect(r.body.error.message).toContain('MB free');
+    } finally {
+      u.maxFileBytes = max;
+    }
+  });
+
+  test('disk errors are explained, other errors are left alone', () => {
+    const disk = (code: string) => (storageError(Object.assign(new Error(code), { code, syscall: 'open' })) as Error).message;
+    expect(disk('EACCES')).toContain('no permission');
+    expect(disk('EROFS')).toContain('read-only');
+    expect(disk('ENOSPC')).toContain('disk is full');
+    const other = new Error('nope');
+    expect(storageError(other)).toBe(other);
+  });
 });

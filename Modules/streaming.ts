@@ -1,7 +1,6 @@
 // Wires the catalogue, media, content access, progress, subscription,
 // integrations and audit modules into the API.
 import { aiRouter } from './AI_Services/Routes';
-import { mkdir } from 'node:fs/promises';
 import { Router } from 'express';
 import { env } from '../config/env';
 import { BackgroundJob, startJobWorker, startScheduler } from '../infrastructure/queue/jobs';
@@ -15,7 +14,7 @@ import { contentAccessModels } from './Content_Access_Services/Models';
 import { adminStreamingRouter, mediaRouter, streamRouter } from './Content_Access_Services/Routes';
 import { integrationModels } from './Integrations_Services/Models';
 import { mediaModels } from './Media_Services/Models';
-import { localStorageProvider, mediaRoot } from './Media_Services/Services/storage';
+import { localStorageProvider, prepareMediaRoot } from './Media_Services/Services/storage';
 import { progressModels } from './Progress_Services/Models';
 import { progressRouter } from './Progress_Services/Routes';
 import { subscriptionModels } from './Subscription_Services';
@@ -55,7 +54,10 @@ export async function initStreaming(): Promise<string[]> {
     const keyed = await backfillTitleKeys();
     if (keyed) console.info(`[catalog] title keys added to ${keyed} titles`);
   });
-  await attempt(`media folder ${mediaRoot()} (set MEDIA_ROOT to a writable folder)`, () => mkdir(mediaRoot(), { recursive: true }));
+  await attempt('media folder', async () => {
+    const fellBack = await prepareMediaRoot();
+    if (fellBack) warn('media folder', new Error(fellBack));
+  });
   await attempt('local storage provider', localStorageProvider);
   await attempt('uploads provider', uploadsProvider);
   return warnings;

@@ -1,15 +1,85 @@
 // Where media bytes live. LOCAL = a folder on the API server (MEDIA_ROOT);
 // S3/R2/OTHER = object storage reached through a public CDN base URL.
-import { mkdir, readdir, readFile, rm, stat } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { env } from '../../../config/env';
+import { AppError } from '../../../common/errors';
 import { safeFetch } from '../../../common/safeFetch';
 import { StorageProvider, type IStorageProvider } from '../Models';
 
 export const LOCAL_PROVIDER_NAME = 'Mangawy local storage';
 export const OBJECT_PROVIDER_NAME = 'Mangawy object storage';
 
-export const mediaRoot = () => path.resolve(env.streaming.mediaRoot);
+/** The folder from MEDIA_ROOT, and the one used instead when it cannot be written to. */
+const configuredRoot = () => path.resolve(env.streaming.mediaRoot);
+let fallback: { insteadOf: string; root: string; reason: string } | null = null;
+export const mediaRoot = () => (fallback?.insteadOf === configuredRoot() ? fallback.root : configuredRoot());
+
+/** Creates, writes and deletes a file the way an upload does; throws the real reason when that fails. */
+async function assertWritable(root: string) {
+  for (const dir of [root, path.join(root, '_uploads')]) {
+    await mkdir(dir, { recursive: true });
+    const probe = path.join(dir, `.write-check-${crypto.randomUUID()}`);
+    try {
+      await writeFile(probe, 'ok');
+    } finally {
+      await rm(probe, { force: true }).catch(() => undefined);
+    }
+  }
+}
+
+const errorCode = (e: unknown) => (e as { code?: string })?.code ?? 'UNKNOWN';
+
+/**
+ * Makes sure videos can be stored, at start-up. An existing folder that this
+ * process may not write to (a volume owned by another user, a read-only
+ * container) is replaced by the system's temporary folder so uploads still work.
+ * Returns a warning when the fallback is used; throws when nothing is writable.
+ */
+export async function prepareMediaRoot(): Promise<string | null> {
+  fallback = null;
+  const wanted = configuredRoot();
+  try {
+    await assertWritable(wanted);
+    return null;
+  } catch (e) {
+    const root = path.join(tmpdir(), 'mangawy-media');
+    await assertWritable(root).catch(() => {
+      throw storageError(e);
+    });
+    fallback = { insteadOf: wanted, root, reason: errorCode(e) };
+    return `${wanted} is not writable (${errorCode(e)}); using ${root} instead`;
+  }
+}
+
+const DISK_ERRORS: Record<string, string> = {
+  EACCES: 'it has no permission',
+  EPERM: 'it has no permission',
+  EROFS: 'the disk is read-only',
+  ENOSPC: 'the disk is full',
+  EDQUOT: 'the disk quota is used up',
+};
+/** A disk failure as an error an admin can act on; anything else is returned unchanged. */
+export function storageError(e: unknown): unknown {
+  const err = e as { code?: string; syscall?: string };
+  if (e instanceof AppError || !err?.code || !/^E[A-Z0-9]+$/.test(err.code) || !err.syscall) return e;
+  const why = DISK_ERRORS[err.code] ?? `${err.syscall} failed`;
+  const fix = err.code === 'ENOSPC' || err.code === 'EDQUOT' ? 'Free some space or use a bigger volume.' : 'Attach a writable volume there, or set MEDIA_ROOT to a writable folder.';
+  return new AppError('STORAGE_UNAVAILABLE', `The server could not store the video in ${mediaRoot()}: ${why} (${err.code}). ${fix}`);
+}
+
+/** Can this server store an upload right now? (shown in the dashboard) */
+export async function checkMediaRoot() {
+  const usingFallback = fallback?.insteadOf === configuredRoot();
+  try {
+    await assertWritable(mediaRoot());
+    return { ok: true, path: mediaRoot(), usingFallback, bucket: objectStorageConfigured(), message: usingFallback ? `${fallback!.insteadOf} is not writable (${fallback!.reason})` : null };
+  } catch (e) {
+    const err = storageError(e) as Error;
+    return { ok: false, path: mediaRoot(), usingFallback, bucket: objectStorageConfigured(), message: err.message };
+  }
+}
 
 export class UnsafeKeyError extends Error {}
 

@@ -21,6 +21,7 @@ export type ErrorCode =
   | 'STREAM_UNAVAILABLE'
   | 'SESSION_EXPIRED'
   | 'STARTING'
+  | 'STORAGE_UNAVAILABLE'
   | 'INTERNAL';
 
 const STATUS: Record<ErrorCode, number> = {
@@ -43,6 +44,7 @@ const STATUS: Record<ErrorCode, number> = {
   STREAM_UNAVAILABLE: 503,
   SESSION_EXPIRED: 410,
   STARTING: 503,
+  STORAGE_UNAVAILABLE: 503,
   INTERNAL: 500,
 };
 

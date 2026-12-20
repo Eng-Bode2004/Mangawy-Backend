@@ -24,7 +24,7 @@ import { ContentAccessRule, ContentLicense, ContentProvider, StreamingAsset, Sub
 import { MediaAsset, StorageProvider, VideoUpload, type IVideoUpload, type UploadMatch, type UploadStatus } from '../../Models';
 import { ingestEpisodeVideo, ingestSubtitle } from '../ingest';
 import { convertSubtitleToVtt, extractThumbnail, probeDetailed, type Rung } from '../packager';
-import { localPath, mediaRoot, moveToStorage, storageForNewMedia } from '../storage';
+import { localPath, mediaRoot, moveToStorage, storageError, storageForNewMedia } from '../storage';
 import { matchUploadPath, parseSubtitleName, SUBTITLE_EXTENSIONS, VIDEO_EXTENSIONS } from './matcher';
 
 const log = logger('uploads');
@@ -127,12 +127,20 @@ export interface CreateUploadInput {
 
 /** Reserves the file at full size so chunks can land anywhere. */
 async function reserveTempFile(id: string, sizeBytes: number) {
-  await mkdir(path.join(mediaRoot(), TEMP_DIR), { recursive: true });
-  const fh = await open(tempFile(id), 'w');
   try {
-    await fh.truncate(sizeBytes);
-  } finally {
-    await fh.close();
+    await mkdir(path.join(mediaRoot(), TEMP_DIR), { recursive: true });
+    // The file is sparse, so a full disk would only show up half-way through the upload.
+    const disk = await statfs(mediaRoot()).catch(() => null);
+    const free = disk ? disk.bavail * disk.bsize : 0;
+    if (free > 0 && free < sizeBytes) throw new AppError('STORAGE_UNAVAILABLE', `The server has ${Math.floor(free / 1024 ** 2)} MB free in ${mediaRoot()}, not enough for this ${Math.ceil(sizeBytes / 1024 ** 2)} MB video.`);
+    const fh = await open(tempFile(id), 'w');
+    try {
+      await fh.truncate(sizeBytes);
+    } finally {
+      await fh.close();
+    }
+  } catch (e) {
+    throw storageError(e);
   }
 }
 
@@ -175,7 +183,11 @@ export async function createUpload(input: CreateUploadInput, userId: string) {
       matched_by: userId,
     } as UploadMatch;
   }
+  // The file first: when the server cannot store it, no upload is left behind looking busy.
+  const uploadId = crypto.randomUUID();
+  await reserveTempFile(uploadId, input.sizeBytes);
   const upload = await VideoUpload.create({
+    _id: uploadId,
     batch_id: input.batchId ?? crypto.randomUUID(),
     original_filename: input.fileName.slice(0, 255),
     relative_path: relativePath,
@@ -187,8 +199,10 @@ export async function createUpload(input: CreateUploadInput, userId: string) {
     match,
     replace_existing: !!input.replaceExisting,
     uploaded_by: userId,
+  }).catch(async (e) => {
+    await rm(tempFile(uploadId), { force: true });
+    throw e;
   });
-  await reserveTempFile(upload._id, input.sizeBytes);
   metrics.inc('uploads_started_total');
   return { upload: (await withTitles([upload.toObject()]))[0]!, resumed: false };
 }
@@ -202,11 +216,17 @@ export async function writeChunk(id: string, index: number, body: Buffer, sha256
   const expected = index === u.total_chunks - 1 ? u.size_bytes - index * u.chunk_size : u.chunk_size;
   if (body.length !== expected) throw new AppError('VALIDATION_FAILED', `Chunk ${index} must be ${expected} bytes (got ${body.length}).`, { field: 'body' });
   if (sha256 && createHash('sha256').update(body).digest('hex') !== sha256.toLowerCase()) throw new AppError('VALIDATION_FAILED', `Chunk ${index} was damaged in transit (checksum mismatch); send it again.`);
-  const fh = await open(tempFile(id), 'r+');
   try {
-    await fh.write(body, 0, body.length, index * u.chunk_size);
-  } finally {
-    await fh.close();
+    const fh = await open(tempFile(id), 'r+');
+    try {
+      await fh.write(body, 0, body.length, index * u.chunk_size);
+    } finally {
+      await fh.close();
+    }
+  } catch (e) {
+    // Gone since the upload started (the server was redeployed): starting it again resumes it.
+    if ((e as { code?: string }).code === 'ENOENT') throw new AppError('CONFLICT', 'The server restarted and lost the part already sent. Press Retry to send it again.');
+    throw storageError(e);
   }
   const updated = await VideoUpload.findOneAndUpdate(
     { _id: id, status: 'UPLOADING', received_chunks: { $ne: index } },
