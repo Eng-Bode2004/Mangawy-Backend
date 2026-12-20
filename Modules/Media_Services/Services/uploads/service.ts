@@ -3,7 +3,9 @@
 // (thumbnail, HLS/MP4 packages, subtitles) → the episode becomes streamable.
 //
 // - Chunks are written straight into place in a temp file under
-//   MEDIA_ROOT/_uploads, in any order, several at a time. The server keeps
+//   MEDIA_ROOT/_uploads, in any order, several at a time. When the server's
+//   disk is too small for the file, the chunks go to the storage bucket instead
+//   and ffmpeg reads them from there (see staging.ts). The server keeps
 //   the list of received chunks, so an interrupted upload (closed tab, lost
 //   connection, server restart) resumes with only the missing chunks.
 // - Nothing is marked available until packaging succeeded: the streaming
@@ -24,8 +26,9 @@ import { ContentAccessRule, ContentLicense, ContentProvider, StreamingAsset, Sub
 import { MediaAsset, StorageProvider, VideoUpload, type IVideoUpload, type UploadMatch, type UploadStatus } from '../../Models';
 import { ingestEpisodeVideo, ingestSubtitle } from '../ingest';
 import { convertSubtitleToVtt, extractThumbnail, probeDetailed, type Rung } from '../packager';
-import { assertRoomFor, localPath, mediaRoot, moveToStorage, storageError, storageForNewMedia } from '../storage';
+import { assertRoomFor, localPath, mediaRoot, moveToStorage, objectStorageConfigured, storageError, storageForNewMedia } from '../storage';
 import { matchUploadPath, parseSubtitleName, SUBTITLE_EXTENSIONS, VIDEO_EXTENSIONS } from './matcher';
+import { chooseStaging, deleteStaged, openStaged, putChunk, stagedExists, stagedHead, stagedIds, stagedSha256 } from './staging';
 
 const log = logger('uploads');
 export const UPLOADS_PROVIDER = 'Mangawy Uploads';
@@ -59,6 +62,7 @@ export async function uploadDto(u: IVideoUpload) {
     batchId: u.batch_id,
     status: u.status,
     source: u.remote_source?.kind ?? 'BROWSER',
+    staging: u.staging ?? 'DISK',
     fileName: u.original_filename,
     relativePath: u.relative_path,
     sizeBytes: u.size_bytes,
@@ -157,7 +161,7 @@ export async function createUpload(input: CreateUploadInput, userId: string) {
   const existing = await VideoUpload.findOne({ uploaded_by: userId, fingerprint, status: { $in: ['UPLOADING', 'FAILED'] }, stages_done: { $size: 0 } }).sort({ created_at: -1 });
   if (existing && existing.status === 'UPLOADING') {
     // The partial file can be gone (a redeploy empties the server's disk): receive it again from the start.
-    if (!(await stat(tempFile(existing._id)).catch(() => null))) {
+    if (existing.staging !== 'STORAGE' && !(await stat(tempFile(existing._id)).catch(() => null))) {
       await reserveTempFile(existing._id, input.sizeBytes);
       existing.received_chunks = [];
       existing.bytes_received = 0;
@@ -186,7 +190,8 @@ export async function createUpload(input: CreateUploadInput, userId: string) {
   }
   // The file first: when the server cannot store it, no upload is left behind looking busy.
   const uploadId = crypto.randomUUID();
-  await reserveTempFile(uploadId, input.sizeBytes);
+  const staging = await chooseStaging(input.sizeBytes);
+  if (staging === 'DISK') await reserveTempFile(uploadId, input.sizeBytes);
   const upload = await VideoUpload.create({
     _id: uploadId,
     batch_id: input.batchId ?? crypto.randomUUID(),
@@ -200,6 +205,7 @@ export async function createUpload(input: CreateUploadInput, userId: string) {
     match,
     replace_existing: !!input.replaceExisting,
     remote_source: input.remoteSource ?? null,
+    staging,
     uploaded_by: userId,
   }).catch(async (e) => {
     await rm(tempFile(uploadId), { force: true });
@@ -211,7 +217,7 @@ export async function createUpload(input: CreateUploadInput, userId: string) {
 
 /** Writes one chunk in place. Idempotent: re-sending a chunk is harmless. */
 export async function writeChunk(id: string, index: number, body: Buffer, sha256?: string) {
-  const u = await VideoUpload.findById(id, { status: 1, chunk_size: 1, total_chunks: 1, size_bytes: 1 }).lean();
+  const u = await VideoUpload.findById(id, { status: 1, chunk_size: 1, total_chunks: 1, size_bytes: 1, staging: 1 }).lean();
   if (!u) throw notFound('Upload');
   if (u.status !== 'UPLOADING') throw new AppError('CONFLICT', `This upload is ${u.status.toLowerCase()}, not receiving chunks.`);
   if (!Number.isInteger(index) || index < 0 || index >= u.total_chunks) throw new AppError('VALIDATION_FAILED', 'Chunk index out of range.', { field: 'index' });
@@ -219,11 +225,16 @@ export async function writeChunk(id: string, index: number, body: Buffer, sha256
   if (body.length !== expected) throw new AppError('VALIDATION_FAILED', `Chunk ${index} must be ${expected} bytes (got ${body.length}).`, { field: 'body' });
   if (sha256 && createHash('sha256').update(body).digest('hex') !== sha256.toLowerCase()) throw new AppError('VALIDATION_FAILED', `Chunk ${index} was damaged in transit (checksum mismatch); send it again.`);
   try {
-    const fh = await open(tempFile(id), 'r+');
-    try {
-      await fh.write(body, 0, body.length, index * u.chunk_size);
-    } finally {
-      await fh.close();
+    if (u.staging === 'STORAGE') await putChunk(id, index, body).catch((e: Error) => {
+      throw new AppError('STORAGE_UNAVAILABLE', `Storage did not accept part ${index} of the video (${e.message.slice(0, 200)}). The upload resumes when you try again.`);
+    });
+    else {
+      const fh = await open(tempFile(id), 'r+');
+      try {
+        await fh.write(body, 0, body.length, index * u.chunk_size);
+      } finally {
+        await fh.close();
+      }
     }
   } catch (e) {
     // Gone since the upload started (the server was redeployed): starting it again resumes it.
@@ -249,8 +260,10 @@ export async function completeUpload(id: string) {
   const have = new Set(u.received_chunks);
   for (let i = 0; i < u.total_chunks && missing.length < 50; i++) if (!have.has(i)) missing.push(i);
   if (missing.length) throw new AppError('CONFLICT', `${u.total_chunks - have.size} chunk(s) are still missing.`, { details: { missing } });
-  const size = (await stat(tempFile(id))).size;
-  if (size !== u.size_bytes) throw new AppError('CONFLICT', `The stored file is ${size} bytes, expected ${u.size_bytes}.`);
+  if (u.staging !== 'STORAGE') {
+    const size = (await stat(tempFile(id))).size;
+    if (size !== u.size_bytes) throw new AppError('CONFLICT', `The stored file is ${size} bytes, expected ${u.size_bytes}.`);
+  }
   u.status = 'UPLOADED';
   u.last_activity_at = new Date();
   await u.save();
@@ -361,7 +374,7 @@ export async function retryUpload(id: string) {
   if (!u) throw notFound('Upload');
   if (u.status !== 'FAILED') throw new AppError('CONFLICT', `Only failed uploads can be retried (this one is ${u.status.toLowerCase()}).`);
   const inspected = u.stages_done.includes('inspect');
-  const downloaded = u.bytes_received >= u.size_bytes && !!(await stat(tempFile(id)).catch(() => null));
+  const downloaded = u.bytes_received >= u.size_bytes && (u.staging === 'STORAGE' || !!(await stat(tempFile(id)).catch(() => null)));
   if (u.remote_source && !inspected && !downloaded) {
     // Import from MEGA: download it again.
     await VideoUpload.updateOne({ _id: id }, { status: 'UPLOADING', error: null, last_activity_at: new Date() });
@@ -386,7 +399,11 @@ export async function cancelUpload(id: string) {
   return (await withTitles([u.toObject()]))[0]!;
 }
 
-export async function removeTempFiles(u: Pick<IVideoUpload, '_id' | 'sidecar_subtitles'>) {
+export async function removeTempFiles(u: Pick<IVideoUpload, '_id' | 'sidecar_subtitles'> & { staging?: IVideoUpload['staging'] }) {
+  if (u.staging === 'STORAGE') {
+    // Not fatal: the cleanup job removes chunks left in the bucket later.
+    await deleteStaged(u._id).catch((e: Error) => log.warn('Could not delete the staged video from storage', { uploadId: u._id, error: e.message }));
+  }
   await rm(tempFile(u._id), { force: true });
   await rm(tempFile(u._id, 'thumb.jpg'), { force: true });
   for (const s of u.sidecar_subtitles) await rm(localPath(`${TEMP_DIR}/${s.temp_name}`), { force: true });
@@ -545,20 +562,27 @@ async function inspect(ctx: JobContext<{ uploadId: string }>) {
   u.stage = 'inspect';
   u.attempts += 1;
   await u.save();
-  const file = tempFile(u._id);
+  const src = await openSource(u);
   try {
     await ctx.progress({ message: 'Checking the file' });
-    const s = await stat(file).catch(() => null);
-    if (!s || s.size !== u.size_bytes) throw new NonRetryableJobError('The uploaded file is missing or incomplete on the server; upload it again.');
-    const fh = await open(file, 'r');
-    const headBuf = Buffer.alloc(512);
-    const { bytesRead } = await fh.read(headBuf, 0, 512, 0).finally(() => fh.close());
-    const head = headBuf.subarray(0, bytesRead).toString('latin1');
+    let head: string;
+    if (u.staging === 'STORAGE') {
+      head = (await stagedHead(u, 512)).toString('latin1');
+      u.sha256 = await stagedSha256(u, ctx.signal);
+    } else {
+      const file = src.path;
+      const s = await stat(file).catch(() => null);
+      if (!s || s.size !== u.size_bytes) throw new NonRetryableJobError('The uploaded file is missing or incomplete on the server; upload it again.');
+      const fh = await open(file, 'r');
+      const headBuf = Buffer.alloc(512);
+      const { bytesRead } = await fh.read(headBuf, 0, 512, 0).finally(() => fh.close());
+      head = headBuf.subarray(0, bytesRead).toString('latin1');
+      u.sha256 = await sha256File(file, ctx.signal);
+    }
     if (/^\s*(<!doctype html|<html|#EXTM3U|<\?xml|<MPD)/i.test(head)) throw new NonRetryableJobError('This is a web page or a stream playlist, not a video file.');
-    u.sha256 = await sha256File(file, ctx.signal);
     const dup = await findDuplicate(u);
     await ctx.progress({ message: 'Reading the video' });
-    const p = await probeDetailed(file).catch((e: Error) => {
+    const p = await probeDetailed(src.path).catch((e: Error) => {
       throw new NonRetryableJobError(e.message);
     });
     u.probe = {
@@ -598,7 +622,16 @@ async function inspect(ctx: JobContext<{ uploadId: string }>) {
     const final = e instanceof NonRetryableJobError || ctx.attempt >= 3;
     await VideoUpload.updateOne({ _id: u._id }, { status: final ? 'FAILED' : 'UPLOADED', error: (e as Error).message.slice(0, 4000) });
     throw e;
+  } finally {
+    src.close();
   }
+}
+
+/** Where ffmpeg reads the received file: the temp file on disk, or the chunks in the bucket. */
+async function openSource(u: Pick<IVideoUpload, '_id' | 'staging' | 'size_bytes' | 'chunk_size' | 'total_chunks'>) {
+  if (u.staging !== 'STORAGE') return { path: tempFile(u._id), close: () => undefined, exists: async () => !!(await stat(tempFile(u._id)).catch(() => null)) };
+  const s = openStaged(u);
+  return { path: s.url, close: s.close, exists: () => stagedExists(u) };
 }
 
 /** Makes the processed episode playable: license and access rule for the title, published episode. */
@@ -659,8 +692,12 @@ async function processUpload(ctx: JobContext<{ uploadId: string }>) {
   if (!u.match.episode_id) throw new NonRetryableJobError('The upload is not matched to an episode');
   const episode = await AnimeEpisode.findById(u.match.episode_id).lean();
   if (!episode) throw new NonRetryableJobError('The matched episode no longer exists');
-  const file = tempFile(u._id);
-  if (!(await stat(file).catch(() => null))) throw new NonRetryableJobError('The uploaded file is no longer on the server; upload it again.');
+  const src = await openSource(u);
+  const file = src.path;
+  if (!(await src.exists())) {
+    src.close();
+    throw new NonRetryableJobError(`The uploaded file is no longer ${u.staging === 'STORAGE' ? 'in storage' : 'on the server'}; upload it again.`);
+  }
   const provider = await uploadsProvider();
   const storage = await storageForNewMedia();
   const done = new Set(u.stages_done);
@@ -710,6 +747,9 @@ async function processUpload(ctx: JobContext<{ uploadId: string }>) {
           episodeId: episode._id,
           providerId: provider._id,
           sourceFile: file,
+          sourceName: u.original_filename,
+          // Little disk: segments go to storage as they are made.
+          streamToStorage: u.staging === 'STORAGE',
           protocols: env.uploads.protocols,
           audioLanguages: audio.length ? audio.map((l, i) => (l === 'und' ? (i === 0 ? 'ja' : 'und') : l)) : undefined,
           ladder: UPLOAD_LADDER,
@@ -765,6 +805,8 @@ async function processUpload(ctx: JobContext<{ uploadId: string }>) {
     const final = e instanceof NonRetryableJobError || ctx.attempt >= 3 || ctx.signal.aborted;
     await VideoUpload.updateOne({ _id: u._id }, { status: final ? 'FAILED' : 'QUEUED', error: (e as Error).message.slice(0, 4000) });
     throw e;
+  } finally {
+    src.close();
   }
 }
 
@@ -789,7 +831,18 @@ async function cleanup(ctx: JobContext<Record<string, unknown>>) {
       orphans++;
     }
   }
-  return { expired: stale.length, orphanFilesRemoved: orphans };
+  // Chunks in the bucket whose upload is finished, cancelled or gone.
+  let orphanUploadsInStorage = 0;
+  if (objectStorageConfigured()) {
+    const staged = await stagedIds().catch(() => [] as string[]);
+    const liveStaged = new Set((await VideoUpload.find({ _id: { $in: staged }, status: { $in: ACTIVE.concat(['FAILED']) } }, { _id: 1 }).lean()).map((u) => u._id));
+    for (const id of staged) {
+      ctx.signal.throwIfAborted();
+      if (liveStaged.has(id)) continue;
+      await deleteStaged(id).then(() => orphanUploadsInStorage++, () => undefined);
+    }
+  }
+  return { expired: stale.length, orphanFilesRemoved: orphans, orphanUploadsInStorage };
 }
 
 export function registerUploadJobs() {

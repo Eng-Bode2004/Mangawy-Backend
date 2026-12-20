@@ -191,6 +191,8 @@ export interface IVideoUpload {
   streaming_asset_ids: string[];
   /** Set when the server fetched the file itself (Import from MEGA). Holds the link's key: never returned by the API. */
   remote_source: { kind: 'MEGA'; url: string } | null;
+  /** Where the received file is kept until it is processed: the server's disk, or the storage bucket (in chunks). */
+  staging: 'DISK' | 'STORAGE';
   subtitle_languages: string[];
   thumbnail_media_id: string | null;
   uploaded_by: string | null;
@@ -245,6 +247,7 @@ const videoUploadSchema = new Schema<IVideoUpload>(
     job_id: { type: String, default: null },
     streaming_asset_ids: { type: [String], default: [] },
     remote_source: { type: Schema.Types.Mixed, default: null },
+    staging: { type: String, enum: ['DISK', 'STORAGE'], default: 'DISK' },
     subtitle_languages: { type: [String], default: [] },
     thumbnail_media_id: { type: String, default: null },
     uploaded_by: ref('User', false),

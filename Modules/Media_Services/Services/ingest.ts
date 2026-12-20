@@ -1,8 +1,10 @@
 // Ingest: package a licensed source video and register the media_assets,
 // media_processing_jobs, streaming_assets (and subtitles). Packages are made in
-// MEDIA_ROOT, then moved to object storage when it is configured.
+// MEDIA_ROOT, then moved to object storage when it is configured. With
+// streamToStorage, HLS segments go to the bucket while ffmpeg is still making
+// them, so the server's disk only ever holds a few of them.
 import { createHash } from 'node:crypto';
-import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { AppError, notFound } from '../../../common/errors';
 import { AnimeEpisode } from '../../Anime_Services/Models';
@@ -10,7 +12,11 @@ import { ContentProvider, StreamingAsset, Subtitle, type StreamProtocol } from '
 import { MediaAsset, MediaProcessingJob } from '../Models';
 import { inspectSource } from './manifests';
 import { packageDash, packageHls, packageMp4, srtToVtt, type Rung } from './packager';
-import { localPath, moveToStorage, storageForNewMedia } from './storage';
+import { bucketKey, contentTypeOf, isManagedBucket, localPath, moveToStorage, s3Client, storageForNewMedia } from './storage';
+import type { IStorageProvider } from '../Models';
+import { logger } from '../../../infrastructure/observability';
+
+const log = logger('ingest');
 
 async function dirSize(dir: string): Promise<number> {
   let total = 0;
@@ -32,7 +38,12 @@ const MANIFEST: Record<'HLS' | 'DASH' | 'MP4', { folder: string; file: string; m
 export interface IngestOptions {
   episodeId: string;
   providerId: string;
+  /** A file path, or a URL ffmpeg can read (a video kept in storage). */
   sourceFile: string;
+  /** The original file name (recorded on the media asset). */
+  sourceName?: string;
+  /** The server's disk is small: only HLS is made, and its segments go to storage as they are finished. */
+  streamToStorage?: boolean;
   protocols: Array<'HLS' | 'DASH' | 'MP4'>;
   /** Audio languages in source-stream order (ISO 639-1); read from the file when omitted. */
   audioLanguages?: string[];
@@ -48,15 +59,20 @@ export async function ingestEpisodeVideo(opts: IngestOptions) {
   if (provider.adapter !== 'MANGAWY_STORAGE') throw new AppError('VALIDATION_FAILED', 'Only MANGAWY_STORAGE providers keep files in Mangawy storage.');
   const storage = await storageForNewMedia();
   const results = [];
+  const piecewise = !!opts.streamToStorage && isManagedBucket(storage);
+  // DASH and the single-file MP4 cannot be sent out piece by piece: HLS only.
+  const protocols = piecewise ? (['HLS'] as const) : opts.protocols;
+  if (piecewise && opts.protocols.some((p) => p !== 'HLS')) log.info('Little disk on the server: only HLS is made', { episodeId: opts.episodeId, skipped: opts.protocols.filter((p) => p !== 'HLS') });
+  const sourceName = (opts.sourceName ?? path.basename(opts.sourceFile)).slice(0, 255);
 
-  for (const protocol of opts.protocols) {
+  for (const protocol of protocols) {
     const m = MANIFEST[protocol];
     const folderKey = `anime/${episode.anime_id}/${episode._id}/${provider._id}/${m.folder}`;
     const key = `${folderKey}/${m.file}`;
     const asset = await MediaAsset.findOneAndUpdate(
       { storage_key: key },
       {
-        $set: { processing_status: 'PROCESSING', storage_provider_id: storage._id, original_filename: path.basename(opts.sourceFile).slice(0, 255), file_name: m.file, mime_type: m.mime, file_extension: m.ext, media_type: 'VIDEO', visibility: 'RESTRICTED', uploaded_by: opts.uploadedBy ?? null },
+        $set: { processing_status: 'PROCESSING', storage_provider_id: storage._id, original_filename: sourceName, file_name: m.file, mime_type: m.mime, file_extension: m.ext, media_type: 'VIDEO', visibility: 'RESTRICTED', uploaded_by: opts.uploadedBy ?? null },
         $setOnInsert: { storage_key: key, file_size_bytes: 0 },
       },
       { upsert: true, returnDocument: 'after' },
@@ -65,12 +81,14 @@ export async function ingestEpisodeVideo(opts: IngestOptions) {
     try {
       const outDir = localPath(folderKey);
       const audioLanguages = opts.audioLanguages ?? [];
+      const shipper = piecewise && protocol === 'HLS' ? shipSegments(outDir, folderKey, storage) : null;
       const packaged =
         protocol === 'HLS'
-          ? await packageHls(opts.sourceFile, outDir, { ladder: opts.ladder, audioLanguages })
+          ? await packageHls(opts.sourceFile, outDir, { ladder: opts.ladder, audioLanguages }).finally(() => shipper?.stop())
           : protocol === 'DASH'
             ? await packageDash(opts.sourceFile, outDir, { ladder: opts.ladder, audioLanguages })
             : await packageMp4(opts.sourceFile, localPath(key));
+      const shipped = shipper ? await shipper.finish() : 0;
       const manifestPath = localPath(key);
       const head = await readFile(manifestPath);
       const probe = inspectSource(protocol as StreamProtocol, protocol === 'MP4' ? head.subarray(0, 64) : head);
@@ -78,7 +96,7 @@ export async function ingestEpisodeVideo(opts: IngestOptions) {
       const maxHeight = probe.qualities[0]?.height ?? packaged.info.height;
       asset.set({
         processing_status: 'READY',
-        file_size_bytes: protocol === 'MP4' ? head.length : await dirSize(outDir),
+        file_size_bytes: protocol === 'MP4' ? head.length : shipped + (await dirSize(outDir)),
         width: probe.qualities[0]?.width ?? packaged.info.width,
         height: maxHeight,
         duration_seconds: packaged.info.durationSeconds,
@@ -115,6 +133,70 @@ export async function ingestEpisodeVideo(opts: IngestOptions) {
     }
   }
   return results;
+}
+
+/**
+ * Sends finished HLS segments (seg_NNN.m4s) to the bucket while ffmpeg works,
+ * and deletes them from the disk. A segment is finished once the next one of the
+ * same quality exists, or ffmpeg has ended. Playlists and init files are small
+ * and go last, with the rest of the folder (moveToStorage).
+ */
+function shipSegments(outDir: string, folderKey: string, storage: IStorageProvider) {
+  if (!isManagedBucket(storage)) throw new Error(`No credentials for storage "${storage.name}"`);
+  let bytes = 0;
+  let running = true;
+  let failure: unknown = null;
+  const sweep = async (all: boolean) => {
+    const variants = await readdir(outDir, { withFileTypes: true }).catch(() => []);
+    for (const v of variants) {
+      if (!v.isDirectory()) continue;
+      const dir = path.join(outDir, v.name);
+      const segs = (await readdir(dir).catch(() => [] as string[]))
+        .map((n) => ({ n, i: /^seg_(\d+)\.m4s$/.exec(n)?.[1] }))
+        .filter((s): s is { n: string; i: string } => !!s.i)
+        .sort((a, b) => Number(a.i) - Number(b.i));
+      const ready = all ? segs : segs.slice(0, -1);
+      for (let k = 0; k < ready.length; k += 4) {
+        await Promise.all(
+          ready.slice(k, k + 4).map(async ({ n }) => {
+            const file = path.join(dir, n);
+            const size = (await stat(file)).size;
+            const key = `${folderKey}/${v.name}/${n}`;
+            await s3Client().write(bucketKey(key), Bun.file(file), { type: contentTypeOf(key) });
+            await rm(file, { force: true });
+            bytes += size;
+          }),
+        );
+      }
+    }
+  };
+  const loop = (async () => {
+    while (running) {
+      try {
+        await sweep(false);
+      } catch (e) {
+        // Tried again on the next round; remembered in case it keeps failing.
+        failure = e;
+      }
+      if (running) await Bun.sleep(500);
+    }
+  })();
+  return {
+    stop() {
+      running = false;
+    },
+    /** After ffmpeg finished: the last segments, then the total sent. */
+    async finish() {
+      running = false;
+      await loop;
+      try {
+        await sweep(true);
+      } catch (e) {
+        throw failure ?? e;
+      }
+      return bytes;
+    },
+  };
 }
 
 /** Stores a subtitle track (WebVTT, or SRT converted to WebVTT) for an episode. */

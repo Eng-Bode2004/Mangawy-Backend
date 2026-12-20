@@ -184,6 +184,12 @@ export const env = {
     staleHours: Number(process.env.UPLOAD_STALE_HOURS ?? 72),
     /** Streaming formats produced from each upload. */
     protocols: (process.env.UPLOAD_PROTOCOLS ?? 'HLS,MP4').split(',').map((s) => s.trim().toUpperCase()).filter(Boolean) as ('HLS' | 'DASH' | 'MP4')[],
+    /**
+     * Where a received video waits until it is converted. auto: in the storage
+     * bucket when the server's disk is too small for it, else on the disk.
+     * storage / disk force one of them (storage needs the bucket configured).
+     */
+    staging: (process.env.UPLOAD_STAGING ?? 'auto').toLowerCase() as 'auto' | 'storage' | 'disk',
     /** Access type given to an uploaded episode's title when it has no access rule yet. */
     defaultAccess: (process.env.UPLOAD_DEFAULT_ACCESS ?? 'FREE').toUpperCase() as 'FREE' | 'PREMIUM',
   },

@@ -12,6 +12,7 @@ import { NonRetryableJobError, enqueueJob, registerJobHandler, type JobContext }
 import { logger, metrics } from '../../../infrastructure/observability';
 import { AnimeEpisode } from '../../Anime_Services/Models';
 import { VideoUpload } from '../Models';
+import { putChunk } from './uploads/staging';
 import { completeUpload, createUpload, reserveTempFile, tempFile } from './uploads/service';
 
 const log = logger('mega-import');
@@ -122,11 +123,20 @@ async function fetchFromMega(ctx: JobContext<{ uploadId: string }>) {
   if (u.status !== 'UPLOADING') return { skipped: u.status };
   if (u.remote_source?.kind !== 'MEGA') throw new NonRetryableJobError('This upload has no MEGA link');
   const file = tempFile(u._id);
+  const inStorage = u.staging === 'STORAGE';
   try {
     // A redeploy empties the server's disk: start the file again.
-    if (!(await stat(file).catch(() => null))) await reserveTempFile(u._id, u.size_bytes);
+    if (!inStorage && !(await stat(file).catch(() => null))) await reserveTempFile(u._id, u.size_bytes);
     const f = await attributes(u.remote_source.url);
     if (f.size !== u.size_bytes) throw new NonRetryableJobError('The file on MEGA changed since the import started. Import the link again.');
+    if (inStorage) {
+      const received = await downloadToStorage(f, u, ctx);
+      if (received === null) return { skipped: 'cancelled' };
+      await completeUpload(u._id);
+      metrics.inc('mega_imports_downloaded_total');
+      log.info('Downloaded from MEGA into storage', { uploadId: u._id, bytes: received });
+      return { bytes: received };
+    }
 
     const download = f.download({ maxConnections: 4 });
     const stop = () => download.destroy(new Error('Cancelled'));
@@ -169,6 +179,62 @@ async function fetchFromMega(ctx: JobContext<{ uploadId: string }>) {
     await VideoUpload.updateOne({ _id: u._id, status: 'UPLOADING' }, final ? { status: 'FAILED', error: message } : { error: message });
     throw final ? new NonRetryableJobError(message) : e;
   }
+}
+
+/**
+ * Downloads into the storage bucket, one chunk object at a time, so nothing
+ * large is kept on the server. Chunks already stored by an earlier attempt are
+ * kept: the download continues after the last one. Returns null when cancelled.
+ */
+async function downloadToStorage(f: MegaFile, u: { _id: string; size_bytes: number; chunk_size: number; total_chunks: number; received_chunks: number[] }, ctx: JobContext<{ uploadId: string }>) {
+  const have = new Set(u.received_chunks);
+  let index = 0;
+  while (index < u.total_chunks && have.has(index)) index++;
+  if (index >= u.total_chunks) return u.size_bytes;
+  const download = f.download({ maxConnections: 4, ...(index ? { start: index * u.chunk_size } : {}) });
+  const stop = () => download.destroy(new Error('Cancelled'));
+  ctx.signal.addEventListener('abort', stop, { once: true });
+  let pending: Buffer[] = [];
+  let pendingBytes = 0;
+  let received = index * u.chunk_size;
+  const flush = async () => {
+    const body = Buffer.concat(pending, pendingBytes);
+    pending = [];
+    pendingBytes = 0;
+    await putChunk(u._id, index, body);
+    received += body.length;
+    const now = await VideoUpload.findOneAndUpdate(
+      { _id: u._id, status: 'UPLOADING' },
+      { $addToSet: { received_chunks: index }, $set: { bytes_received: received, last_activity_at: new Date(), error: null } },
+      { projection: { _id: 1 } },
+    ).lean();
+    index++;
+    await ctx.progress({ current: received, total: u.size_bytes, message: 'Downloading from MEGA' }).catch(() => undefined);
+    return !!now;
+  };
+  try {
+    for await (const d of download as AsyncIterable<Buffer>) {
+      let data = d;
+      while (data.length) {
+        const chunkBytes = index === u.total_chunks - 1 ? u.size_bytes - index * u.chunk_size : u.chunk_size;
+        const take = data.subarray(0, chunkBytes - pendingBytes);
+        pending.push(take);
+        pendingBytes += take.length;
+        data = data.subarray(take.length);
+        if (pendingBytes < chunkBytes) continue;
+        // Cancelled in the dashboard: stop downloading.
+        if (!(await flush())) {
+          stop();
+          return null;
+        }
+      }
+    }
+  } finally {
+    ctx.signal.removeEventListener('abort', stop);
+  }
+  if (pendingBytes) throw new Error(`The download ended inside part ${index}`);
+  if (received !== u.size_bytes) throw new Error(`Only ${received} of ${u.size_bytes} bytes arrived`);
+  return received;
 }
 
 export function registerMegaImportJob() {
