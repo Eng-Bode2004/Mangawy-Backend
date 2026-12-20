@@ -24,7 +24,7 @@ import { ContentAccessRule, ContentLicense, ContentProvider, StreamingAsset, Sub
 import { MediaAsset, StorageProvider, VideoUpload, type IVideoUpload, type UploadMatch, type UploadStatus } from '../../Models';
 import { ingestEpisodeVideo, ingestSubtitle } from '../ingest';
 import { convertSubtitleToVtt, extractThumbnail, probeDetailed, type Rung } from '../packager';
-import { localPath, mediaRoot, moveToStorage, storageError, storageForNewMedia } from '../storage';
+import { assertRoomFor, localPath, mediaRoot, moveToStorage, storageError, storageForNewMedia } from '../storage';
 import { matchUploadPath, parseSubtitleName, SUBTITLE_EXTENSIONS, VIDEO_EXTENSIONS } from './matcher';
 
 const log = logger('uploads');
@@ -133,9 +133,7 @@ export async function reserveTempFile(id: string, sizeBytes: number) {
   try {
     await mkdir(path.join(mediaRoot(), TEMP_DIR), { recursive: true });
     // The file is sparse, so a full disk would only show up half-way through the upload.
-    const disk = await statfs(mediaRoot()).catch(() => null);
-    const free = disk ? disk.bavail * disk.bsize : 0;
-    if (free > 0 && free < sizeBytes) throw new AppError('STORAGE_UNAVAILABLE', `The server has ${Math.floor(free / 1024 ** 2)} MB free in ${mediaRoot()}, not enough for this ${Math.ceil(sizeBytes / 1024 ** 2)} MB video.`);
+    await assertRoomFor(sizeBytes);
     const fh = await open(tempFile(id), 'w');
     try {
       await fh.truncate(sizeBytes);

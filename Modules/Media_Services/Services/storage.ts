@@ -1,7 +1,7 @@
 // Where media bytes live. LOCAL = a folder on the API server (MEDIA_ROOT);
 // S3/R2/OTHER = object storage reached through a public CDN base URL.
-import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readdir, readFile, rm, stat, statfs, writeFile } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { env } from '../../../config/env';
 import { AppError } from '../../../common/errors';
@@ -31,11 +31,25 @@ async function assertWritable(root: string) {
 
 const errorCode = (e: unknown) => (e as { code?: string })?.code ?? 'UNKNOWN';
 
+/** Free bytes on the disk holding `dir` (0 when unknown). */
+export async function freeBytes(dir: string) {
+  const s = await statfs(dir).catch(() => null);
+  return s ? s.bavail * s.bsize : 0;
+}
+const mb = (n: number) => `${Math.floor(n / 1024 ** 2)} MB`;
+
+/** Folders tried when MEDIA_ROOT cannot be written to (the one with the most free space wins). */
+const fallbackFolders = () =>
+  process.env.MEDIA_FALLBACK_ROOTS
+    ? process.env.MEDIA_FALLBACK_ROOTS.split(',').map((p) => path.resolve(p.trim()))
+    : [...new Set([path.join(tmpdir(), 'mangawy-media'), ...(process.platform === 'win32' ? [] : ['/var/tmp/mangawy-media']), path.join(homedir(), 'mangawy-media')])];
+
 /**
- * Makes sure videos can be stored, at start-up. An existing folder that this
- * process may not write to (a volume owned by another user, a read-only
- * container) is replaced by the system's temporary folder so uploads still work.
- * Returns a warning when the fallback is used; throws when nothing is writable.
+ * Makes sure videos can be prepared, at start-up. Videos are converted on the
+ * server's disk before they go to storage. When MEDIA_ROOT cannot be written to
+ * (a read-only container, a folder owned by another user), the writable folder
+ * with the most free space is used instead. Returns a warning when that happens;
+ * throws when nothing is writable.
  */
 export async function prepareMediaRoot(): Promise<string | null> {
   fallback = null;
@@ -44,12 +58,30 @@ export async function prepareMediaRoot(): Promise<string | null> {
     await assertWritable(wanted);
     return null;
   } catch (e) {
-    const root = path.join(tmpdir(), 'mangawy-media');
-    await assertWritable(root).catch(() => {
-      throw storageError(e);
-    });
-    fallback = { insteadOf: wanted, root, reason: errorCode(e) };
-    return `${wanted} is not writable (${errorCode(e)}); using ${root} instead`;
+    let best: { root: string; free: number } | null = null;
+    for (const root of fallbackFolders()) {
+      if (root === wanted) continue;
+      if (!(await assertWritable(root).then(() => true, () => false))) continue;
+      const free = await freeBytes(root);
+      if (!best || free > best.free) best = { root, free };
+    }
+    if (!best) throw storageError(e);
+    fallback = { insteadOf: wanted, root: best.root, reason: errorCode(e) };
+    return `${wanted} is not writable (${errorCode(e)}); using ${best.root} instead (${mb(best.free)} free)`;
+  }
+}
+
+/** Refuses a video that cannot be prepared here: the file and its converted versions sit on this disk until they go to storage. */
+export async function assertRoomFor(sizeBytes: number) {
+  const free = await freeBytes(mediaRoot());
+  // About the file once more for the converted qualities, plus some room for everything else.
+  const needed = sizeBytes * 2 + 200 * 1024 ** 2;
+  if (free > 0 && free < needed) {
+    throw new AppError(
+      'STORAGE_UNAVAILABLE',
+      `This ${mb(sizeBytes)} video needs about ${mb(needed)} of free disk on the server while it is converted, but ${mediaRoot()} has ${mb(free)} free. ` +
+        `Videos are converted on the server, then moved to storage${objectStorageConfigured() ? ' (your Thalmet storage)' : ''}. Give the backend service more disk in Thalmet (a volume), and set MEDIA_ROOT to that folder.`,
+    );
   }
 }
 
@@ -74,10 +106,10 @@ export async function checkMediaRoot() {
   const usingFallback = fallback?.insteadOf === configuredRoot();
   try {
     await assertWritable(mediaRoot());
-    return { ok: true, path: mediaRoot(), usingFallback, bucket: objectStorageConfigured(), message: usingFallback ? `${fallback!.insteadOf} is not writable (${fallback!.reason})` : null };
+    return { ok: true, path: mediaRoot(), usingFallback, bucket: objectStorageConfigured(), freeBytes: await freeBytes(mediaRoot()), message: usingFallback ? `${fallback!.insteadOf} is not writable (${fallback!.reason})` : null };
   } catch (e) {
     const err = storageError(e) as Error;
-    return { ok: false, path: mediaRoot(), usingFallback, bucket: objectStorageConfigured(), message: err.message };
+    return { ok: false, path: mediaRoot(), usingFallback, bucket: objectStorageConfigured(), freeBytes: await freeBytes(mediaRoot()), message: err.message };
   }
 }
 

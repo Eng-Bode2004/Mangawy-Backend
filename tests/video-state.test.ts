@@ -22,6 +22,8 @@ import { mediaRoot, prepareMediaRoot, setS3Client, storageError } from '../Modul
 import { createApp } from '../server';
 
 process.env.DISABLE_RATE_LIMIT = '1';
+// Where the server falls back when the media folder is not writable: inside this test's folder.
+process.env.MEDIA_FALLBACK_ROOTS = [path.resolve('.test-video-state/fallback-small'), path.resolve('.test-video-state/fallback-big')].join(',');
 
 class NoOAuth implements OAuthVerifier {
   async verify(): Promise<ExternalIdentity> {
@@ -222,6 +224,8 @@ describe('a server that cannot store videos', () => {
       // Start-up checks the folder by writing to it, and falls back.
       expect(await prepareMediaRoot()).toContain('not writable');
       expect(mediaRoot()).not.toBe(st.mediaRoot);
+      expect(mediaRoot()).toContain('fallback-');
+      expect((await api('GET', '/admin/import/overview')).body.storage.freeBytes).toBeGreaterThan(0);
       expect((await readdir(mediaRoot())).filter((n) => n.startsWith('.write-check'))).toEqual([]);
       expect((await api('GET', '/admin/import/overview')).body.storage).toMatchObject({ ok: true, usingFallback: true });
       const up = await start(file, t.ids[0]!);
