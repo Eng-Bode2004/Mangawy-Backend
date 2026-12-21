@@ -3,7 +3,8 @@ import { z } from 'zod';
 import { authenticate, auth } from '../../Identity_Services/Middleware/authenticate';
 import { rateLimit } from '../../Identity_Services/Middleware/rateLimit';
 import { validate } from '../../Identity_Services/Middleware/validate';
-import { animeProgress, continueWatching, markWatched, resumePoint, updateProgress } from '../Services/progress';
+import { apiBaseOf } from '../../../common/http';
+import { animeProgress, continueWatching, markWatched, resumePoint, updateProgress, watchHistory } from '../Services/progress';
 
 const uuid = z.uuid();
 
@@ -35,6 +36,9 @@ export function progressRouter() {
   });
   r.get('/continue', async (req, res) => {
     res.json({ items: await continueWatching(auth(req).userId) });
+  });
+  r.get('/history', async (req, res) => {
+    res.json({ items: await watchHistory(auth(req).userId, apiBaseOf(req)) });
   });
   return r;
 }

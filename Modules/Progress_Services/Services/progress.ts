@@ -2,6 +2,7 @@
 // per-title position (watching_progress). Server-side conflict rule: an update
 // stamped older than what the server already applied for that viewing is ignored.
 import { notFound } from '../../../common/errors';
+import { publicMediaUrl } from '../../Media_Services/Services/storage';
 import { Anime, AnimeEpisode, AnimeSeason } from '../../Anime_Services/Models';
 import { WatchingHistory, WatchingProgress } from '../Models';
 
@@ -148,6 +149,53 @@ export async function continueWatching(userId: string, limit = 20) {
       durationSeconds: r.duration_seconds,
       completionPercentage: r.completion_percentage,
       lastWatchedAt: r.last_watched_at,
+    }));
+}
+
+/**
+ * History: the episodes watched lately, newest first (finished ones too), one
+ * entry per episode with its latest viewing.
+ */
+export async function watchHistory(userId: string, apiBase: string, limit = 60) {
+  const rows = await WatchingHistory.aggregate<{ _id: string; anime_id: string; at: Date; position: number; duration: number; pct: number; completed: boolean }>([
+    { $match: { user_id: userId } },
+    { $addFields: { at: { $ifNull: ['$client_updated_at', '$created_at'] } } },
+    { $sort: { at: -1 } },
+    {
+      $group: {
+        _id: '$episode_id',
+        anime_id: { $first: '$anime_id' },
+        at: { $first: '$at' },
+        position: { $first: '$last_position_seconds' },
+        duration: { $first: '$duration_seconds' },
+        pct: { $first: '$completion_percentage' },
+        completed: { $max: { $cond: [{ $ne: ['$completed_at', null] }, true, false] } },
+      },
+    },
+    { $sort: { at: -1 } },
+    { $limit: limit },
+  ]);
+  const [animes, episodes] = await Promise.all([
+    Anime.find({ _id: { $in: [...new Set(rows.map((r) => r.anime_id))] }, is_published: true }, { title: 1, cover_media_id: 1 }).lean(),
+    AnimeEpisode.find({ _id: { $in: rows.map((r) => r._id) }, is_published: true }, { episode_number: 1, title: 1 }).lean(),
+  ]);
+  const a = new Map(animes.map((x) => [x._id, x]));
+  const e = new Map(episodes.map((x) => [x._id, x]));
+  const covers = new Map(await Promise.all(animes.map(async (x) => [x._id, await publicMediaUrl(x.cover_media_id, apiBase)] as const)));
+  return rows
+    .filter((r) => a.has(r.anime_id) && e.has(r._id))
+    .map((r) => ({
+      animeId: r.anime_id,
+      animeTitle: a.get(r.anime_id)!.title,
+      coverUrl: covers.get(r.anime_id) ?? null,
+      episodeId: r._id,
+      episodeNumber: e.get(r._id)!.episode_number,
+      episodeTitle: e.get(r._id)!.title ?? null,
+      positionSeconds: r.position,
+      durationSeconds: r.duration,
+      completionPercentage: r.completed ? 100 : r.pct,
+      completed: r.completed,
+      watchedAt: r.at,
     }));
 }
 

@@ -483,6 +483,14 @@ describe('progress and resume', () => {
     const marked = await api('POST', `/progress/episodes/${ep(2)}/complete`, {}, user);
     expect(marked.body.completed).toBe(true);
     expect((await api('GET', `/progress/episodes/${ep(2)}`, undefined, user)).body).toEqual({ positionSeconds: 0, completed: true });
+
+    // History: every episode watched, newest first, finished ones too.
+    const hist = await api('GET', '/progress/history', undefined, user);
+    expect(hist.status).toBe(200);
+    expect(hist.body.items.map((h: Json) => h.episodeId)).toEqual([ep(2), ep(1)]);
+    expect(hist.body.items[0]).toMatchObject({ animeId: demo.anime._id, episodeNumber: 2, completed: true, completionPercentage: 100 });
+    expect(typeof hist.body.items[0].animeTitle).toBe('string');
+    expect(Date.parse(hist.body.items[0].watchedAt)).toBeGreaterThan(0);
   });
 });
 
