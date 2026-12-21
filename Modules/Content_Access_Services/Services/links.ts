@@ -1,10 +1,12 @@
 // "Add link": an admin attaches a direct video link (HLS .m3u8, DASH .mpd or
 // MP4) to an episode or movie. The URL is stored and the episode is published
 // immediately — no provider allow-list, no rights confirmation, no fetch test.
+// One link can serve many episodes of the same series (`episodeIds`).
 // "Official embed" (addEpisodeEmbed) does the same for a partner's player page.
 import { AppError, notFound } from '../../../common/errors';
 import { env } from '../../../config/env';
 import { Anime, AnimeEpisode } from '../../Anime_Services/Models';
+import { kindOf } from '../../Anime_Services/Services/catalog';
 import {
   ContentAccessRule,
   ContentLicense,
@@ -12,7 +14,7 @@ import {
   StreamingAsset,
   type IContentProvider,
 } from '../Models';
-import { createExternalAsset, createProvider, setProviderActive } from './admin';
+import { createProvider, setProviderActive } from './admin';
 import { clearStreamingCaches, invalidateCatalogCache } from './engine';
 
 export type LinkProtocol = 'HLS' | 'DASH' | 'MP4';
@@ -67,24 +69,32 @@ async function sourceFor(
 }
 
 /**
- * Ensure a license, an access rule and the published flag exist for the title,
- * then clear the caches. No agreement is required.
+ * Ensure a license, an access rule and the published flag exist for these
+ * episodes of one title, then clear the caches. No agreement is required.
  */
-export async function makePlayable(providerId: string, episodeId: string, expiresAt: Date) {
-  const episode = await AnimeEpisode.findById(episodeId).lean();
+export async function makePlayable(providerId: string, episodeId: string | string[], expiresAt: Date) {
+  const ids = [episodeId].flat();
+  const episode = await AnimeEpisode.findOne({ _id: { $in: ids } }, { anime_id: 1 }).lean();
   if (!episode) return;
   const now = new Date();
-  const licensed = await ContentLicense.exists({
-    provider_id: providerId,
-    distribution_type: 'STREAMING',
-    status: 'ACTIVE',
-    ends_at: { $gt: now },
-    $or: [
-      { content_type: 'ANIME', content_id: episode.anime_id },
-      { content_type: 'EPISODE', content_id: episode._id },
-    ],
-  });
-  if (!licensed) {
+  const content = [
+    { content_type: 'ANIME' as const, content_id: episode.anime_id },
+    { content_type: 'EPISODE' as const, content_id: { $in: ids } },
+  ];
+  // Covered: by a row for the whole title, or by one row for each episode.
+  const covers = (rows: { content_type: string; content_id: string }[]) =>
+      rows.some((r) => r.content_type === 'ANIME') || new Set(rows.map((r) => r.content_id)).size === new Set(ids).size;
+  const licenses = await ContentLicense.find(
+      {
+        provider_id: providerId,
+        distribution_type: 'STREAMING',
+        status: 'ACTIVE',
+        ends_at: { $gt: now },
+        $or: content,
+      },
+      { content_type: 1, content_id: 1 },
+  ).lean();
+  if (!covers(licenses)) {
     await ContentLicense.create({
       provider_id: providerId,
       content_type: 'ANIME',
@@ -97,14 +107,8 @@ export async function makePlayable(providerId: string, episodeId: string, expire
       status: 'ACTIVE',
     });
   }
-  const hasRule = await ContentAccessRule.exists({
-    is_active: true,
-    $or: [
-      { content_type: 'ANIME', content_id: episode.anime_id },
-      { content_type: 'EPISODE', content_id: episode._id },
-    ],
-  });
-  if (!hasRule) {
+  const rules = await ContentAccessRule.find({ is_active: true, $or: content }, { content_type: 1, content_id: 1 }).lean();
+  if (!covers(rules)) {
     await ContentAccessRule.create({
       content_type: 'ANIME',
       content_id: episode.anime_id,
@@ -112,7 +116,7 @@ export async function makePlayable(providerId: string, episodeId: string, expire
       is_active: true,
     });
   }
-  await AnimeEpisode.updateOne({ _id: episode._id }, { is_published: true });
+  await AnimeEpisode.updateMany({ _id: { $in: ids } }, { is_published: true });
   await Anime.updateOne(
       { _id: episode.anime_id, is_published: false },
       { is_published: true },
@@ -128,59 +132,92 @@ export interface AddLinkInput {
   confirmRights?: boolean;
   /** Kept optional for backward compatibility with the admin form; ignored. */
   rightsReference?: string;
+  /** More episodes of the same series that use this link too. */
+  episodeIds?: string[];
 }
 
-/** Shared tail: reuse-or-create the asset, publish, and return the result. */
+/** The episodes a link is for: the one in the path plus `episodeIds`, all of one series. */
+async function targetEpisodes(episodeId: string, more: string[] = []) {
+  const ids = [...new Set([episodeId, ...more])];
+  const episodes = await AnimeEpisode.find({ _id: { $in: ids } }, { anime_id: 1 }).lean();
+  if (episodes.length !== ids.length) throw notFound('Episode');
+  const animeId = episodes[0]!.anime_id;
+  if (episodes.some((e) => e.anime_id !== animeId)) {
+    throw new AppError('VALIDATION_FAILED', 'Choose episodes of one series only.', { field: 'episodeIds' });
+  }
+  const anime = await Anime.findById(animeId, { format: 1 }).lean();
+  const isSeries = !!anime && kindOf(anime.format) === 'series';
+  if (ids.length > 1 && !isSeries) {
+    throw new AppError('VALIDATION_FAILED', 'Only a series can use one link for many episodes.', { field: 'episodeIds' });
+  }
+  return { ids, animeId, isSeries };
+}
+
+/**
+ * Shared tail: reuse or create the asset of each episode, publish them, and
+ * return the asset of the first one. Episodes of one series may share a link;
+ * a link that another title uses is refused, since that is usually a mistake.
+ */
 async function upsertAndPublish(
-    episodeId: string,
+    { ids, animeId, isSeries }: Awaited<ReturnType<typeof targetEpisodes>>,
     source: IContentProvider,
     protocol: LinkProtocol | 'EMBED',
     languageCode: string,
     priority: number,
     reference: string,
 ) {
-  const existing = await StreamingAsset.findOne({
-    provider_id: source._id,
-    external_asset_reference: reference,
-  }).lean();
-  if (existing && existing.episode_id !== episodeId) {
-    const other = await AnimeEpisode.findById(existing.episode_id, {
-      anime_id: 1,
-      episode_number: 1,
-    }).lean();
-    const title = other
-        ? (await Anime.findById(other.anime_id, { title: 1 }).lean())?.title
-        : null;
+  const rows = await StreamingAsset.find(
+      { provider_id: source._id, external_asset_reference: reference },
+      { episode_id: 1, is_active: 1 },
+  ).lean();
+  const elsewhere = rows.filter((r) => r.is_active && !ids.includes(r.episode_id)).map((r) => r.episode_id);
+  const other = elsewhere.length
+      ? await AnimeEpisode.findOne(
+          { _id: { $in: elsewhere }, ...(isSeries && { anime_id: { $ne: animeId } }) },
+          { anime_id: 1, episode_number: 1 },
+      ).lean()
+      : null;
+  if (other) {
+    const title = (await Anime.findById(other.anime_id, { title: 1 }).lean())?.title;
     throw new AppError(
         'CONFLICT',
         `This link is already used for ${
-            title ? `"${title}" episode ${other!.episode_number}` : 'another episode'
-        }. One video file can belong to one episode only.`,
+            title ? `"${title}" episode ${other.episode_number}` : 'another episode'
+        }. One link can be shared by episodes of the same series only.`,
         { field: 'url' },
     );
   }
-  const asset =
-      existing ??
-      (await createExternalAsset({
-        episode_id: episodeId,
-        provider_id: source._id,
-        external_asset_reference: reference,
-        protocol,
-        language_code: languageCode,
-        priority,
-      }));
-  if (existing && !existing.is_active) {
-    await StreamingAsset.updateOne(
-        { _id: existing._id },
+
+  const mine = new Map(rows.map((r) => [r.episode_id, r]));
+  const missing = ids.filter((id) => !mine.has(id));
+  if (missing.length) {
+    const language = languageCode.toLowerCase();
+    await StreamingAsset.insertMany(
+        missing.map((id) => ({
+          episode_id: id,
+          provider_id: source._id,
+          external_asset_reference: reference,
+          protocol,
+          language_code: language,
+          audio_languages: [language],
+          priority,
+          is_active: true,
+        })),
+    );
+  }
+  const removed = ids.filter((id) => mine.get(id)?.is_active === false);
+  if (removed.length) {
+    await StreamingAsset.updateMany(
+        { _id: { $in: removed.map((id) => mine.get(id)!._id) } },
         { is_active: true, availability: 'UNKNOWN', consecutive_failures: 0 },
     );
   }
-  await makePlayable(
-      source._id,
-      episodeId,
-      new Date(Date.now() + 10 * 365 * 86400_000),
-  );
-  return asset;
+  await makePlayable(source._id, ids, new Date(Date.now() + 10 * 365 * 86400_000));
+  return (await StreamingAsset.findOne({
+    provider_id: source._id,
+    external_asset_reference: reference,
+    episode_id: ids[0],
+  }).lean())!;
 }
 
 export async function addEpisodeLink(
@@ -188,8 +225,7 @@ export async function addEpisodeLink(
     input: AddLinkInput,
     _adminId: string,
 ) {
-  const episode = await AnimeEpisode.findById(episodeId).lean();
-  if (!episode) throw notFound('Episode');
+  const episodes = await targetEpisodes(episodeId, input.episodeIds);
   let url: URL;
   try {
     url = new URL(input.url.trim());
@@ -215,7 +251,7 @@ export async function addEpisodeLink(
   const source = await sourceFor(url);
   const reference = url.toString();
   const asset = await upsertAndPublish(
-      episodeId,
+      episodes,
       source,
       protocol,
       input.languageCode,
@@ -227,6 +263,7 @@ export async function addEpisodeLink(
     protocol,
     source: { id: source._id, name: source.name, host: url.hostname },
     playable: true,
+    episodes: episodes.ids.length,
     problem: null,
   };
 }
@@ -242,8 +279,7 @@ export async function addEpisodeEmbed(
     input: AddLinkInput,
     _adminId: string,
 ) {
-  const episode = await AnimeEpisode.findById(episodeId).lean();
-  if (!episode) throw notFound('Episode');
+  const episodes = await targetEpisodes(episodeId, input.episodeIds);
   let url: URL;
   try {
     url = new URL(input.url.trim());
@@ -268,7 +304,7 @@ export async function addEpisodeEmbed(
   const source = await sourceFor(url, 'PARTNER_EMBED');
   const reference = url.toString();
   const asset = await upsertAndPublish(
-      episodeId,
+      episodes,
       source,
       'EMBED',
       input.languageCode,
@@ -280,20 +316,29 @@ export async function addEpisodeEmbed(
     protocol: 'EMBED' as const,
     source: { id: source._id, name: source.name, host: url.hostname },
     playable: true,
+    episodes: episodes.ids.length,
     problem: null,
   };
 }
 //////////////////////////////////////////////////////////////////////////////////////////////////
 
-/** Removes a link (deactivates the asset; the source row stays). */
-export async function removeEpisodeLink(assetId: string) {
-  const a = await StreamingAsset.findById(assetId);
+/**
+ * Removes a link (deactivates the asset; the source row stays). With
+ * `everywhere`, also from every other episode that shares it.
+ */
+export async function removeEpisodeLink(assetId: string, everywhere = false) {
+  const a = await StreamingAsset.findById(assetId).lean();
   if (!a) throw notFound('Link');
-  a.is_active = false;
-  await a.save();
+  const shared = everywhere && a.external_asset_reference;
+  const out = await StreamingAsset.updateMany(
+      shared
+          ? { provider_id: a.provider_id, external_asset_reference: a.external_asset_reference, is_active: true }
+          : { _id: a._id },
+      { is_active: false },
+  );
   clearStreamingCaches();
   invalidateCatalogCache();
-  return { id: a._id, removed: true };
+  return { id: a._id, removed: true, episodes: shared ? out.modifiedCount : 1 };
 }
 //-------------------------------- New Feature { Reset } ---------------------------------------------------
 /** Permanently deletes every link/embed attached to any episode of a title. */

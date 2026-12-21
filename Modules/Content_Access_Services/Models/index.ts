@@ -302,8 +302,10 @@ const streamingAssetSchema = new Schema<IStreamingAsset>(
 );
 streamingAssetSchema.index({ episode_id: 1, is_active: 1 });
 streamingAssetSchema.index({ media_asset_id: 1 }, { unique: true, ...whenString('media_asset_id') });
+// Once per episode: one link may serve many episodes of a series (Services/links.ts
+// refuses a link that another title already uses).
 streamingAssetSchema.index(
-    { provider_id: 1, external_asset_reference: 1 },
+    { provider_id: 1, external_asset_reference: 1, episode_id: 1 },
     { unique: true, ...whenString('external_asset_reference') },
 );
 export const StreamingAsset = model<IStreamingAsset>('StreamingAsset', streamingAssetSchema);

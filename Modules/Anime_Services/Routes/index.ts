@@ -178,11 +178,13 @@ export function adminCatalogRouter() {
           languageCode: z.string().trim().toLowerCase().regex(/^[a-z]{2,3}$/).default('ja'),
           confirmRights: z.boolean().optional(),
           rightsReference: z.string().trim().max(255).optional(),
+          // More episodes of the same series that use this link too.
+          episodeIds: z.array(uuid).max(2000).optional(),
         }),
       }),
       async (req, res) => {
         const out = await addEpisodeLink(req.params.id as string, req.body, who(req));
-        await audit(req, { action: 'catalog.episode_link_add', targetType: 'episode', targetId: req.params.id as string, details: { host: out.source.host, protocol: out.protocol, assetId: out.assetId, playable: out.playable } });
+        await audit(req, { action: 'catalog.episode_link_add', targetType: 'episode', targetId: req.params.id as string, details: { host: out.source.host, protocol: out.protocol, assetId: out.assetId, playable: out.playable, episodes: out.episodes } });
         res.status(201).json(out);
       },
   );
@@ -196,11 +198,13 @@ export function adminCatalogRouter() {
           languageCode: z.string().trim().toLowerCase().regex(/^[a-z]{2,3}$/).default('ja'),
           confirmRights: z.boolean().optional(),
           rightsReference: z.string().trim().max(255).optional(),
+          // More episodes of the same series that use this link too.
+          episodeIds: z.array(uuid).max(2000).optional(),
         }),
       }),
       async (req, res) => {
         const out = await addEpisodeEmbed(req.params.id as string, req.body, who(req));
-        await audit(req, { action: 'catalog.episode_embed_add', targetType: 'episode', targetId: req.params.id as string, details: { host: out.source.host, assetId: out.assetId } });
+        await audit(req, { action: 'catalog.episode_embed_add', targetType: 'episode', targetId: req.params.id as string, details: { host: out.source.host, assetId: out.assetId, episodes: out.episodes } });
         res.status(201).json(out);
       },
   );
@@ -242,9 +246,10 @@ export function adminCatalogRouter() {
     const { cancelImportJob } = await import('../../Content_Access_Services/Services/importStream');
     res.json({ cancelled: cancelImportJob(req.params.jobId as string) });
   });
+  // ?everywhere=true also removes it from the other episodes that share it.
   r.delete('/links/:id', authorize('streaming:manage'), validate({ params: idParams }), async (req, res) => {
-    const out = await removeEpisodeLink(req.params.id as string);
-    await audit(req, { action: 'catalog.episode_link_remove', targetType: 'streaming_asset', targetId: out.id });
+    const out = await removeEpisodeLink(req.params.id as string, req.query.everywhere === 'true');
+    await audit(req, { action: 'catalog.episode_link_remove', targetType: 'streaming_asset', targetId: out.id, details: { episodes: out.episodes } });
     res.json(out);
   });
   r.post('/anime', validate({ body: animeBody }), async (req, res) => {
