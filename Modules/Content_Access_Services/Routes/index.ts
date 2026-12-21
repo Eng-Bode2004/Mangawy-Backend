@@ -19,6 +19,9 @@ import { MAPPED_CONTENT_TYPES } from '../../Integrations_Services/Models';
 import { ACCESS_TYPES, CONTENT_PROVIDER_TYPES, CONTENT_TYPES, DISTRIBUTION_TYPES, GRANT_TYPES, PROVIDER_ADAPTERS } from '../Models';
 import { countryOf } from '../Services/access';
 import * as admin from '../Services/admin';
+// Kawaii Feature
+import { proxyFetch, ProxyError } from '../Services/kawaiiProxy';
+////////////
 import {
   adapterFor,
   checkProviderHealth,
@@ -120,6 +123,39 @@ export function streamRouter() {
       res.status(502).json({ error: { code: 'UPSTREAM_UNREACHABLE', message: String(e) } });
     }
   });
+
+  // ── Kawaii Embed Proxy ──────────────────────────────────────────────
+  // Proxies partner embed pages (HTML) so they can be framed inside
+  // Mangawy even when the partner sends X-Frame-Options: SAMEORIGIN.
+  // Only hosts in KAWAII_PROXY_HOSTS are allowed.
+  r.get('/proxy/embed', async (req, res) => {
+    const target = typeof req.query.url === 'string' ? req.query.url : '';
+    if (!target) {
+      return res.status(400).json({ error: { code: 'VALIDATION_FAILED', message: 'url query parameter is required' } });
+    }
+    const ctrl = new AbortController();
+    res.on('close', () => {
+      if (!res.writableEnded) ctrl.abort(new DOMException('Client closed the request', 'AbortError'));
+    });
+    try {
+      const upstream = await proxyFetch(target, ctrl.signal);
+      res.status(upstream.status);
+      upstream.headers.forEach((value, key) => {
+        const lk = key.toLowerCase();
+        if (lk === 'x-frame-options' || lk === 'content-security-policy' || lk === 'set-cookie') return;
+        res.setHeader(key, value);
+      });
+      const buf = new Uint8Array(await upstream.arrayBuffer());
+      res.end(Buffer.from(buf));
+    } catch (e) {
+      if ((e as Error).name === 'AbortError') return;
+      if (e instanceof ProxyError) {
+        return res.status(e.status).json({ error: { code: e.code, message: e.message } });
+      }
+      res.status(502).json({ error: { code: 'PROXY_FAILED', message: (e as Error).message } });
+    }
+  });
+  // ────────────────────────────────────────────────────────────────────
 
   // ✅ باقي الـ routes محمية زي ما هي.
   r.use(authenticate);
