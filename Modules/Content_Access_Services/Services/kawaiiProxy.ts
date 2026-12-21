@@ -231,9 +231,12 @@ export function rewriteHtml(html: string, baseUrl: URL, proxyPath: string): stri
         const rewritten = value
             .split(',')
             .map((part) => {
-                const [u, ...rest] = part.trim().split(/\s+/);
-                return [proxyFor(u), ...rest].filter((x): x is string => Boolean(x)).join(' ');
+                const tokens = part.trim().split(/\s+/).filter(Boolean);
+                if (!tokens.length) return '';
+                const [first, ...rest] = tokens;
+                return [proxyFor(first!), ...rest].join(' ');
             })
+            .filter(Boolean)
             .join(', ');
         return `srcset="${rewritten}"`;
     });
