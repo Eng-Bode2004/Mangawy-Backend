@@ -89,8 +89,8 @@ const USER_DATA: { model: string; field: string; action: 'delete' | 'detach' }[]
 
 /**
  * Deletes an account for good: the user, sign-in methods, profile, settings,
- * sessions, codes, watch progress and history, access grants and their
- * profile picture. The email is free to sign up again. The admin audit log
+ * sessions, codes, watch progress and history, access grants, their shop and
+ * its products, and their profile picture. The email is free to sign up again. The admin audit log
  * keeps its record of what admins did.
  */
 export async function deleteUserForever(actor: Actor, targetId: string) {
@@ -121,6 +121,12 @@ export async function deleteUserForever(actor: Actor, targetId: string) {
     if (action === 'delete') removed[model] = (await m.deleteMany({ [field]: targetId })).deletedCount ?? 0;
     else await m.updateMany({ [field]: targetId }, { $set: { [field]: null } });
   }
+
+  // Their shop, products and pictures; their orders lose the personal details.
+  const { removeUserShopData } = await import('../../Shop_Services/Services/shops');
+  const shop = await removeUserShopData(targetId);
+  removed.Shop = shop.shops;
+  removed.ShopItem = shop.items;
 
   const own = [AuthIdentity, UserProfile, UserSession, UserSecurity, UserPreferences, EmailCode, AdminLoginChallenge] as mongoose.Model<any>[];
   for (const m of own) removed[m.modelName] = (await m.deleteMany({ user_id: targetId })).deletedCount ?? 0;

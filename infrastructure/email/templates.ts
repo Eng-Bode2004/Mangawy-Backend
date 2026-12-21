@@ -1,7 +1,7 @@
 // Branded emails in Arabic (Egyptian, right-to-left) and English. Other app
 // languages fall back to English until they're translated.
 
-export type EmailTemplate = 'VERIFY_EMAIL' | 'PASSWORD_RESET' | 'PASSWORD_CHANGED' | 'ADMIN_LOGIN' | 'TEST';
+export type EmailTemplate = 'VERIFY_EMAIL' | 'PASSWORD_RESET' | 'PASSWORD_CHANGED' | 'ADMIN_LOGIN' | 'SHOP_APPROVED' | 'SHOP_REJECTED' | 'SHOP_SUSPENDED' | 'SHOP_ORDER' | 'TEST';
 
 interface Copy {
   subject: string;
@@ -12,7 +12,7 @@ interface Copy {
   outro: string;
 }
 
-const COPY: Record<'ar' | 'en', Record<EmailTemplate, (minutes: number) => Copy>> = {
+const COPY: Record<'ar' | 'en', Record<EmailTemplate, (minutes: number, subject: string) => Copy>> = {
   en: {
     VERIFY_EMAIL: (m) => ({
       subject: 'Your Mangawy code',
@@ -42,6 +42,30 @@ const COPY: Record<'ar' | 'en', Record<EmailTemplate, (minutes: number) => Copy>
       intro: 'Someone entered the right password for the Mangawy admin dashboard. Enter this code to finish signing in:',
       codeLabel: `The code expires in ${m} minutes.`,
       outro: 'If this wasn’t you, don’t share the code and change the admin password right away.',
+    }),
+    SHOP_APPROVED: (_m, shop) => ({
+      subject: `${shop} is open on Mangawy`,
+      title: 'Your shop is verified',
+      intro: `Good news! Mangawy verified ${shop}. You can now add products from your shop page on the website.`,
+      outro: 'We’ll email you when a customer orders.',
+    }),
+    SHOP_REJECTED: (_m, shop) => ({
+      subject: `${shop} needs changes`,
+      title: 'Your shop needs changes',
+      intro: `We couldn’t verify ${shop} yet. The reason:`,
+      outro: 'Fix the details on your shop page and send it for review again.',
+    }),
+    SHOP_SUSPENDED: (_m, shop) => ({
+      subject: `${shop} was suspended`,
+      title: 'Your shop is suspended',
+      intro: `Mangawy suspended ${shop}, so its products are hidden for now. The reason:`,
+      outro: 'Please finish the orders you already have. Reply to this email if you think this is a mistake.',
+    }),
+    SHOP_ORDER: (_m, shop) => ({
+      subject: `New order for ${shop}`,
+      title: 'You have a new order',
+      intro: `A customer ordered from ${shop} on Mangawy:`,
+      outro: 'Open your shop page on the website to see the address and confirm the order. The customer pays in cash on delivery.',
     }),
     TEST: () => ({
       subject: 'Mangawy email works',
@@ -80,6 +104,30 @@ const COPY: Record<'ar' | 'en', Record<EmailTemplate, (minutes: number) => Copy>
       codeLabel: `الكود بينتهي بعد ${m} دقيقة.`,
       outro: 'لو مش إنت، ما تديش الكود لحد وغيّر باسورد الأدمن فوراً.',
     }),
+    SHOP_APPROVED: (_m, shop) => ({
+      subject: `${shop} فتح على مانجاوي`,
+      title: 'محلك اتوثّق',
+      intro: `خبر حلو! مانجاوي وثّق ${shop}. تقدر دلوقتي تضيف منتجاتك من صفحة محلك على الموقع.`,
+      outro: 'هنبعتلك إيميل لما حد يطلب منك.',
+    }),
+    SHOP_REJECTED: (_m, shop) => ({
+      subject: `${shop} محتاج تعديل`,
+      title: 'محلك محتاج تعديل',
+      intro: `لسه ما قدرناش نوثّق ${shop}. السبب:`,
+      outro: 'عدّل البيانات من صفحة محلك وابعته للمراجعة تاني.',
+    }),
+    SHOP_SUSPENDED: (_m, shop) => ({
+      subject: `${shop} اتوقف مؤقتاً`,
+      title: 'محلك متوقف',
+      intro: `مانجاوي وقّف ${shop}، فمنتجاته مش ظاهرة دلوقتي. السبب:`,
+      outro: 'من فضلك كمّل الطلبات اللي عندك. لو شايف إن ده غلط، رد على الإيميل ده.',
+    }),
+    SHOP_ORDER: (_m, shop) => ({
+      subject: `طلب جديد لـ ${shop}`,
+      title: 'عندك طلب جديد',
+      intro: `فيه زبون طلب من ${shop} على مانجاوي:`,
+      outro: 'افتح صفحة محلك على الموقع عشان تشوف العنوان وتأكّد الطلب. الزبون بيدفع كاش عند الاستلام.',
+    }),
     TEST: () => ({
       subject: 'إيميل مانجاوي شغال',
       title: 'شغال!',
@@ -91,13 +139,13 @@ const COPY: Record<'ar' | 'en', Record<EmailTemplate, (minutes: number) => Copy>
 
 const escape = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 
-export function renderEmail(template: EmailTemplate, language: string | undefined, opts: { code?: string; link?: string; minutes?: number } = {}) {
+export function renderEmail(template: EmailTemplate, language: string | undefined, opts: { code?: string; link?: string; minutes?: number; subject?: string; note?: string } = {}) {
   const lang = language === 'ar' ? 'ar' : 'en';
-  const c = COPY[lang][template](opts.minutes ?? 10);
+  const c = COPY[lang][template](opts.minutes ?? 10, (opts.subject ?? '').replace(/[\r\n]+/g, ' '));
   const dir = lang === 'ar' ? 'rtl' : 'ltr';
   const align = lang === 'ar' ? 'right' : 'left';
 
-  const text = [c.title, '', c.intro, opts.code ? `\n    ${opts.code}\n` : '', c.codeLabel ?? '', opts.link ? `\n${opts.link}` : '', '', c.outro, '', '— Mangawy']
+  const text = [c.title, '', c.intro, opts.note ? `\n${opts.note}\n` : '', opts.code ? `\n    ${opts.code}\n` : '', c.codeLabel ?? '', opts.link ? `\n${opts.link}` : '', '', c.outro, '', '— Mangawy']
     .filter((l) => l !== undefined)
     .join('\n');
 
@@ -114,6 +162,7 @@ export function renderEmail(template: EmailTemplate, language: string | undefine
         <tr><td dir="${dir}" style="padding:8px 28px 28px;font-family:Tahoma,Arial,Helvetica,sans-serif;color:#F4F6FF;text-align:${align};">
           <h1 style="margin:0 0 12px;font-size:22px;">${escape(c.title)}</h1>
           <p style="margin:0 0 20px;font-size:16px;line-height:1.6;color:#C9CEE0;">${escape(c.intro)}</p>
+          ${opts.note ? `<p style="margin:0 0 20px;padding:14px 16px;background:#05060A;border:1px solid #242A40;border-radius:14px;font-size:15px;line-height:1.6;color:#FFFFFF;white-space:pre-line;">${escape(opts.note)}</p>` : ''}
           ${
             opts.code
               ? `<div dir="ltr" style="margin:0 0 10px;padding:18px;text-align:center;background:#05060A;border:1px solid #FF7A1A;border-radius:14px;font-family:'Courier New',monospace;font-size:34px;font-weight:700;letter-spacing:12px;color:#FFFFFF;">${escape(opts.code)}</div>
