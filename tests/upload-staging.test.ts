@@ -18,7 +18,8 @@ import { drainJobs, startJobWorker, stopJobWorker } from '../infrastructure/queu
 import { initIdentity, type ExternalIdentity, type OAuthVerifier } from '../Modules/Identity_Services';
 import { initStreaming } from '../Modules/streaming';
 import { setMegaApi } from '../Modules/Media_Services/Services/megaImport';
-import { generateTestSignal } from '../Modules/Media_Services/Services/packager';
+import { generateTestSignal, videoPlan, type ProbeResult } from '../Modules/Media_Services/Services/packager';
+import { VideoUpload } from '../Modules/Media_Services/Models';
 import { freeBytes, mediaRoot, setS3Client } from '../Modules/Media_Services/Services/storage';
 import { chooseStaging } from '../Modules/Media_Services/Services/uploads/staging';
 import { createApp } from '../server';
@@ -326,5 +327,81 @@ describe('videos kept in storage while they are converted', () => {
     await enqueueJob('uploads.cleanup', {});
     await drainJobs(30_000);
     expect(inBucket('media/_incoming/')).toEqual([]);
+  });
+
+  test('a failed upload keeps its file for a few days, then the cleanup job deletes it', async () => {
+    const t = await addTitle('Staged Failed', 1);
+    const bytes = randomBytes(2 * CHUNK);
+    const created = await api('POST', '/admin/import/uploads', { fileName: 'failed.mp4', sizeBytes: bytes.length, lastModified: 3, episodeId: t.ids[0] });
+    const id = created.body.upload.id as string;
+    expect((await putChunk(id, 0, bytes)).status).toBe(200);
+    const { enqueueJob } = await import('../infrastructure/queue/jobs');
+    // Failed today: kept for "Retry".
+    await VideoUpload.updateOne({ _id: id }, { status: 'FAILED', error: 'boom' });
+    await enqueueJob('uploads.cleanup', {});
+    await drainJobs(30_000);
+    expect(inBucket(`media/_incoming/${id}/`).length).toBe(1);
+    // Failed four days ago: deleted.
+    await VideoUpload.updateOne({ _id: id }, { $set: { updated_at: new Date(Date.now() - 4 * 86400_000) } }, { timestamps: false });
+    await enqueueJob('uploads.cleanup', {});
+    await drainJobs(30_000);
+    expect(inBucket(`media/_incoming/${id}/`)).toEqual([]);
+    const u = (await api('GET', `/admin/import/uploads/${id}`)).body;
+    expect(u.status).toBe('EXPIRED');
+    expect(u.error).toContain('boom');
+  });
+
+  test('uploading a video again deletes what only the older version had', async () => {
+    const t = await addTitle('Staged Again', 1);
+    const upload = async (n: number) => {
+      const src = path.join(work, 'src', `again${n}.mp4`);
+      await generateTestSignal(src, { seconds: 8, hue: 30 * n, audioLanguages: ['ja'] });
+      const bytes = new Uint8Array(await readFile(src));
+      await rm(src);
+      const c = await api('POST', '/admin/import/uploads', { fileName: `Staged Again - 01 v${n}.mp4`, sizeBytes: bytes.length, lastModified: 10 + n, episodeId: t.ids[0], replaceExisting: n > 1 });
+      expect(c.status).toBe(201);
+      const id = c.body.upload.id as string;
+      for (let i = 0; i < Math.ceil(bytes.length / CHUNK); i++) expect((await putChunk(id, i, bytes)).status).toBe(200);
+      expect((await api('POST', `/admin/import/uploads/${id}/complete`)).status).toBe(200);
+      await drainJobs(240_000);
+      expect((await api('GET', `/admin/import/uploads/${id}`)).body).toMatchObject({ status: 'READY', error: null });
+    };
+    await upload(1);
+    const folder = inBucket(`media/anime/${t.animeId}/`).find((k) => k.endsWith('/hls/master.m3u8'))!.replace(/master\.m3u8$/, '');
+    const first = inBucket(folder);
+    // What an older, longer version with another quality would have left.
+    const stale = [`${folder}1080p/seg_00001.m4s`, `${folder}1080p/index.m3u8`, `${folder}360p/seg_09999.m4s`];
+    for (const k of stale) objects.set(k, new Uint8Array(10));
+    await upload(2);
+    const after = inBucket(folder);
+    for (const k of stale) expect(after).not.toContain(k);
+    expect(after.sort()).toEqual(first.sort());
+  }, 300_000);
+});
+
+describe('how an uploaded video is converted', () => {
+  const ladder = [
+    { height: 360, videoKbps: 800 },
+    { height: 720, videoKbps: 2500 },
+    { height: 1080, videoKbps: 5000 },
+  ];
+  const info = (o: Partial<ProbeResult>): ProbeResult => ({ durationSeconds: 1440, width: 1920, height: 1080, audioLanguages: ['ja'], videoCodec: 'h264', pixFmt: 'yuv420p', profile: 'High', bitrateKbps: 5000, ...o });
+  const heights = (p: { encoded: { height: number }[]; copy: boolean }) => ({ encoded: p.encoded.map((r) => r.height), copy: p.copy });
+
+  test('a light H.264 file is kept as it is, with a 360p version', () => {
+    expect(heights(videoPlan(info({}), ladder, true))).toEqual({ encoded: [360], copy: true });
+  });
+  test('a heavy H.264 file is encoded smaller: its top quality and 360p, no 720p', () => {
+    expect(heights(videoPlan(info({ bitrateKbps: 11700 }), ladder, true))).toEqual({ encoded: [360, 1080], copy: false });
+    expect(heights(videoPlan(info({ height: 720, width: 1280, bitrateKbps: 9000 }), ladder, true))).toEqual({ encoded: [360, 720], copy: false });
+  });
+  test('UPLOAD_COPY_MAX_KBPS raises the limit; HEVC still gets every quality', () => {
+    process.env.UPLOAD_COPY_MAX_KBPS = '20000';
+    try {
+      expect(heights(videoPlan(info({ bitrateKbps: 11700 }), ladder, true))).toEqual({ encoded: [360], copy: true });
+    } finally {
+      delete process.env.UPLOAD_COPY_MAX_KBPS;
+    }
+    expect(heights(videoPlan(info({ videoCodec: 'hevc' }), ladder, true))).toEqual({ encoded: [360, 720, 1080], copy: false });
   });
 });

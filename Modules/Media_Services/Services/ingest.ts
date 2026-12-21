@@ -12,7 +12,7 @@ import { ContentProvider, StreamingAsset, Subtitle, type StreamProtocol } from '
 import { MediaAsset, MediaProcessingJob } from '../Models';
 import { inspectSource } from './manifests';
 import { packageDash, packageHls, packageMp4, srtToVtt, type Rung } from './packager';
-import { bucketKey, contentTypeOf, isManagedBucket, localPath, moveToStorage, s3Client, storageForNewMedia } from './storage';
+import { bucketKey, contentTypeOf, isManagedBucket, localPath, moveToStorage, pruneFolder, s3Client, storageForNewMedia } from './storage';
 import type { IStorageProvider } from '../Models';
 import { logger } from '../../../infrastructure/observability';
 
@@ -108,7 +108,15 @@ export async function ingestEpisodeVideo(opts: IngestOptions) {
         duration_seconds: packaged.info.durationSeconds,
         checksum_sha256: await sha256(manifestPath),
       });
-      await moveToStorage(storage, protocol === 'MP4' ? key : folderKey, { visibility: 'RESTRICTED', folder: protocol !== 'MP4' });
+      const moved = await moveToStorage(storage, protocol === 'MP4' ? key : folderKey, { visibility: 'RESTRICTED', folder: protocol !== 'MP4' });
+      if (protocol !== 'MP4' && isManagedBucket(storage)) {
+        // A video uploaded again over an older one: delete what only the old one had.
+        const removed = await pruneFolder(storage, folderKey, [...(shipper?.keys ?? []), ...moved.keys], { visibility: 'RESTRICTED' }).catch((e: Error) => {
+          log.warn('Could not delete the older version\'s leftover files', { episodeId: opts.episodeId, error: e.message });
+          return 0;
+        });
+        if (removed) log.info('Deleted files left by the older version', { episodeId: opts.episodeId, protocol, files: removed });
+      }
       await asset.save();
       await MediaProcessingJob.updateOne({ _id: job._id }, { status: 'COMPLETED', completed_at: new Date() });
       const streaming = await StreamingAsset.findOneAndUpdate(
@@ -152,6 +160,8 @@ function shipSegments(outDir: string, folderKey: string, storage: IStorageProvid
   let bytes = 0;
   let running = true;
   let failure: unknown = null;
+  /** Storage keys written. */
+  const keys = new Set<string>();
   /** Finished segments still on the disk, per quality folder. */
   const finished = async (all: boolean) => {
     const out: { dir: string; name: string; segs: string[] }[] = [];
@@ -181,6 +191,7 @@ function shipSegments(outDir: string, folderKey: string, storage: IStorageProvid
             const key = `${folderKey}/${v.name}/${n}`;
             await s3Client().write(bucketKey(key), Bun.file(file), { type: contentTypeOf(key) });
             await rm(file, { force: true });
+            keys.add(key);
             bytes += size;
             sent++;
           }),
@@ -203,6 +214,7 @@ function shipSegments(outDir: string, folderKey: string, storage: IStorageProvid
     }
   })();
   return {
+    keys,
     stop() {
       running = false;
     },

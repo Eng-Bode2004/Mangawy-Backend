@@ -37,12 +37,13 @@ const preset = () => process.env.FFMPEG_PRESET || 'superfast';
 /**
  * Can the source picture go into the stream as it is (no re-encoding)? Browsers
  * and phones play 8-bit 4:2:0 H.264, which is what most anime files are. HEVC,
- * 10-bit and very heavy files are encoded. UPLOAD_COPY_VIDEO=0 turns this off;
- * UPLOAD_COPY_MAX_KBPS is the heaviest file kept as it is.
+ * 10-bit and heavy files are encoded. UPLOAD_COPY_VIDEO=0 turns this off;
+ * UPLOAD_COPY_MAX_KBPS (default 7500) is the heaviest file kept as it is: a copy
+ * takes as much storage as the file, and above that the encoded qualities are smaller.
  */
 export function canCopyVideo(info: Pick<ProbeResult, 'videoCodec' | 'pixFmt' | 'profile' | 'bitrateKbps'>) {
   if (process.env.UPLOAD_COPY_VIDEO === '0') return false;
-  const maxKbps = Number(process.env.UPLOAD_COPY_MAX_KBPS ?? 16000);
+  const maxKbps = Number(process.env.UPLOAD_COPY_MAX_KBPS || 7500);
   return (
     info.videoCodec === 'h264' &&
     ['yuv420p', 'yuvj420p'].includes(info.pixFmt) &&
@@ -132,8 +133,15 @@ interface VideoPlan {
   copy: boolean;
 }
 
-function videoPlan(info: ProbeResult, ladder: Rung[], allowCopy: boolean): VideoPlan {
-  if (allowCopy && canCopyVideo(info)) return { encoded: copyExtras(info.height, ladder), copy: true };
+export function videoPlan(info: ProbeResult, ladder: Rung[], allowCopy: boolean): VideoPlan {
+  if (!allowCopy) return { encoded: ladderFor(info.height, ladder), copy: false };
+  if (canCopyVideo(info)) return { encoded: copyExtras(info.height, ladder), copy: true };
+  // Copyable but too heavy: the same qualities, the top one encoded at the ladder's
+  // bitrate (smaller than the file, and one encode fewer than the full ladder).
+  if (canCopyVideo({ ...info, bitrateKbps: 0 })) {
+    const top = ladderFor(info.height, ladder).reduce((a, b) => (b.height > a.height ? b : a));
+    return { encoded: [...copyExtras(top.height, ladder), top], copy: false };
+  }
   return { encoded: ladderFor(info.height, ladder), copy: false };
 }
 

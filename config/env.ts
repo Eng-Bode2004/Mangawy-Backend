@@ -182,6 +182,8 @@ export const env = {
     chunkBytes: Number(process.env.UPLOAD_CHUNK_BYTES ?? 8 * 1024 ** 2),
     /** Unfinished uploads are deleted after this many hours without activity. */
     staleHours: Number(process.env.UPLOAD_STALE_HOURS ?? 72),
+    /** A failed upload's received file is deleted after this many days (it can be retried until then). */
+    failedKeepDays: Number(process.env.UPLOAD_FAILED_KEEP_DAYS || 3),
     /** Streaming formats produced from each upload. */
     protocols: (process.env.UPLOAD_PROTOCOLS ?? 'HLS,MP4').split(',').map((s) => s.trim().toUpperCase()).filter(Boolean) as ('HLS' | 'DASH' | 'MP4')[],
     /**

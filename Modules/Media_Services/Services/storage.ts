@@ -306,7 +306,7 @@ async function filesUnder(dir: string, prefix: string): Promise<{ file: string; 
  * in the bucket, so a failed move can simply run again.
  */
 export async function moveToStorage(target: IStorageProvider, key: string, opts: { visibility: Visibility; folder?: boolean }) {
-  if (target.provider_type === 'LOCAL') return { files: 0, bytes: 0 };
+  if (target.provider_type === 'LOCAL') return { files: 0, bytes: 0, keys: [] as string[] };
   if (!isManagedBucket(target)) throw new Error(`No credentials for storage "${target.name}"`);
   const s3 = s3Client();
   const local = localPath(key);
@@ -326,7 +326,30 @@ export async function moveToStorage(target: IStorageProvider, key: string, opts:
   };
   await Promise.all(Array.from({ length: Math.min(6, files.length) }, worker));
   await rm(local, { recursive: !!opts.folder, force: true });
-  return { files: files.length, bytes };
+  return { files: files.length, bytes, keys: files.map((f) => f.key) };
+}
+
+/**
+ * Deletes the objects in a stored folder that are not in `keep`: what an older
+ * version of the same video left behind (a quality it no longer has, segments past
+ * its new end). Returns how many were deleted.
+ */
+export async function pruneFolder(target: IStorageProvider, key: string, keep: Iterable<string>, opts: { visibility: Visibility }) {
+  if (!isManagedBucket(target)) return 0;
+  const s3 = s3Client();
+  const wanted = new Set([...keep].map((k) => bucketKey(k, opts.visibility)));
+  const prefix = `${bucketKey(key, opts.visibility)}/`;
+  const stale: string[] = [];
+  let startAfter: string | undefined;
+  for (let page = 0; page < 200; page++) {
+    const r = await s3.list({ prefix, maxKeys: 1000, ...(startAfter ? { startAfter } : {}) });
+    const keys = (r.contents ?? []).map((c) => c.key);
+    stale.push(...keys.filter((k) => !wanted.has(k)));
+    if (!r.isTruncated || !keys.length) break;
+    startAfter = keys[keys.length - 1];
+  }
+  for (let i = 0; i < stale.length; i += 50) await Promise.all(stale.slice(i, i + 50).map((k) => s3.delete(k)));
+  return stale.length;
 }
 
 /** Removes a file or package from storage. Throws when storage refuses, so nothing is reported deleted that is still there. */

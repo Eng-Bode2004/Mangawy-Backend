@@ -823,6 +823,16 @@ async function cleanup(ctx: JobContext<Record<string, unknown>>) {
     await removeTempFiles(u);
     await VideoUpload.updateOne({ _id: u._id }, { status: 'EXPIRED', error: `No activity for ${env.uploads.staleHours} hours` });
   }
+  // Failed uploads keep their received file for a few days so they can be retried;
+  // after that it only takes storage (a whole video each).
+  const failedCutoff = new Date(Date.now() - env.uploads.failedKeepDays * 86400_000);
+  const oldFailed = await VideoUpload.find({ status: 'FAILED', updated_at: { $lt: failedCutoff } }).lean();
+  for (const u of oldFailed) {
+    ctx.signal.throwIfAborted();
+    await removeTempFiles(u);
+    const note = `Failed, and its file was deleted after ${env.uploads.failedKeepDays} days: upload it again.`;
+    await VideoUpload.updateOne({ _id: u._id }, { status: 'EXPIRED', error: `${note} ${u.error ?? ''}`.trim().slice(0, 4000) });
+  }
   // Temp files whose upload is finished, cancelled or gone.
   let orphans = 0;
   const dir = path.join(mediaRoot(), TEMP_DIR);
@@ -847,7 +857,7 @@ async function cleanup(ctx: JobContext<Record<string, unknown>>) {
       await deleteStaged(id).then(() => orphanUploadsInStorage++, () => undefined);
     }
   }
-  return { expired: stale.length, orphanFilesRemoved: orphans, orphanUploadsInStorage };
+  return { expired: stale.length, failedExpired: oldFailed.length, orphanFilesRemoved: orphans, orphanUploadsInStorage };
 }
 
 export function registerUploadJobs() {
