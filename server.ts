@@ -28,6 +28,39 @@ export function createApp(deps: IdentityDeps, opts: AppOptions = {}) {
   app.disable('x-powered-by');
   app.set('trust proxy', env.trustProxy);
   app.use(helmet());
+
+  // ── Kawaii Embed Proxy framing exception ──────────────────────────────
+  // The /stream/proxy/embed route serves partner HTML pages that must be
+  // loadable inside an iframe on Mangawy's website. Helmet adds
+  // X-Frame-Options: SAMEORIGIN (and possibly CSP frame-ancestors 'self')
+  // to every response; that would make the browser refuse to frame the
+  // proxy URL. We strip those headers ONLY for this route and keep every
+  // other helmet protection intact for everything else.
+  //
+  // This middleware runs after helmet (so it can remove the header helmet
+  // added) and before the routers (so the route handler's headers are not
+  // overwritten). It is a no-op for every other path.
+  app.use((req, res, next) => {
+    if (req.path === '/api/v1/stream/proxy/embed' || req.path.startsWith('/api/v1/stream/proxy/embed?')) {
+      // Remove the headers helmet set (they are read at response time, so
+      // overriding them here is enough).
+      res.removeHeader('X-Frame-Options');
+      // Rewrite CSP frame-ancestors to allow framing from anywhere (the
+      // proxy content is partner HTML; it is not Mangawy's own page).
+      const csp = res.getHeader('Content-Security-Policy');
+      if (csp) {
+        res.setHeader(
+            'Content-Security-Policy',
+            String(csp).replace(/frame-ancestors[^;]*/g, 'frame-ancestors *'),
+        );
+      }
+      // Also remove any other framing-related header helmet may add.
+      res.removeHeader('X-Frame-Options');
+    }
+    next();
+  });
+  // ──────────────────────────────────────────────────────────────────────
+
   // API calls: only the listed web origins. Signed playback files and public
   // media: any origin (the signed URL is the credential; no cookies are used),
   // so players on the website, app webviews and partner embeds can load them.
