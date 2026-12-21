@@ -16,7 +16,10 @@ const log = logger('kawaii-proxy');
 const DEFAULT_HOSTS = ['kawaiianime.cc', '*.kawaiianime.cc'];
 const DEFAULT_MAX_BYTES = 2 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 30_000;
-const DEFAULT_PATH = '/proxy/embed';
+// المسار الكامل للـ route: streamRouter() مركّب على /api/v1/stream،
+// والـ route هو /proxy/embed، فالمسار الكامل /api/v1/stream/proxy/embed.
+// السكريبت المحقون وكل الروابط المعاد كتابتها لازم تشاور على المسار ده.
+const DEFAULT_PATH = '/api/v1/stream/proxy/embed';
 
 export interface KawaiiProxyConfig {
     enabled: boolean;
@@ -229,7 +232,7 @@ export function rewriteHtml(html: string, baseUrl: URL, proxyPath: string): stri
             .split(',')
             .map((part) => {
                 const [u, ...rest] = part.trim().split(/\s+/);
-                return [proxyFor(u), ...rest].filter(Boolean).join(' ');
+                return [proxyFor(u), ...rest].filter((x): x is string => Boolean(x)).join(' ');
             })
             .join(', ');
         return `srcset="${rewritten}"`;
@@ -360,5 +363,8 @@ export async function proxyFetch(targetUrl: string, signal: AbortSignal): Promis
         ms: Math.round(performance.now() - started),
     });
 
-    return new Response(body as unknown as BodyInit, { status: upstream.status, headers });
+    // Uint8Array's underlying ArrayBuffer is a valid BodyInit. Slice exactly
+    // the viewed region in case the Uint8Array is a view on a larger buffer.
+    const arrayBuffer = body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength) as ArrayBuffer;
+    return new Response(arrayBuffer, { status: upstream.status, headers });
 }
