@@ -63,7 +63,7 @@ same unique indexes). JSON responses are camelCase. Two MongoDB-specific choices
 | | `POST /auth/login` | `{ email, password, deviceName? }` → tokens, or `{ twoFactorRequired, challengeToken }` |
 | | `POST /auth/login/2fa` | `{ challengeToken, code }`: authenticator code or recovery code |
 | | `POST /auth/oauth/google`, `/auth/oauth/apple` | `{ idToken, accountType?, language? }`. Creates the account on first use (201) |
-| | `POST /auth/refresh` | `{ refreshToken }` → new pair (rotates; reuse revokes the session) |
+| | `POST /auth/refresh` | `{ refreshToken }` → new pair (rotates; the replaced token gets the same answer for one more minute, later reuse revokes the session) |
 | | `POST /auth/logout` | signs out this device |
 | | `POST /auth/verify-email`, `POST /auth/verify-email/resend` | `{ token }` from the email link |
 | | `POST /auth/code/send` | `{ email, purpose: VERIFY_EMAIL\|PASSWORD_RESET }` (the app's `verifyEmail` / `resetPassword` also work): emails a 5-digit code. Always 202 |

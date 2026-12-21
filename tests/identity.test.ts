@@ -210,11 +210,28 @@ describe('sessions', () => {
     const first = await api('POST', '/auth/refresh', { refreshToken: r.refreshToken });
     expect(first.status).toBe(200);
     expect(first.body.refreshToken).not.toBe(r.refreshToken);
+    // Used up more than a minute ago.
+    await UserSession.updateOne({ _id: r.refreshToken.split('.')[0] }, { refresh_rotated_at: new Date(Date.now() - 61_000) });
     const reuse = await api('POST', '/auth/refresh', { refreshToken: r.refreshToken });
     expect(reuse.status).toBe(401);
     // The thief's reuse killed the session, so the new token is dead too.
     expect((await api('POST', '/auth/refresh', { refreshToken: first.body.refreshToken })).status).toBe(401);
     expect((await api('GET', '/me', undefined, first.body.accessToken)).status).toBe(401);
+  });
+
+  test('two tabs refreshing together, or a reload before the answer, stay signed in', async () => {
+    const r = await register('two_tabs');
+    const both = await Promise.all([1, 2, 3].map(() => api('POST', '/auth/refresh', { refreshToken: r.refreshToken })));
+    expect(both.map((x) => x.status)).toEqual([200, 200, 200]);
+    expect(new Set(both.map((x) => x.body.refreshToken)).size).toBe(1);
+    const next = both[0]!.body.refreshToken;
+    expect((await api('POST', '/auth/refresh', { refreshToken: r.refreshToken })).body.refreshToken).toBe(next);
+    const later = await api('POST', '/auth/refresh', { refreshToken: next });
+    expect(later.status).toBe(200);
+    expect((await api('GET', '/me', undefined, later.body.accessToken)).status).toBe(200);
+    // Two refreshes old is never accepted, however recent.
+    expect((await api('POST', '/auth/refresh', { refreshToken: r.refreshToken })).status).toBe(401);
+    expect((await api('GET', '/me', undefined, later.body.accessToken)).status).toBe(401);
   });
 
   test('lists devices, signs out one or all others, and logout ends the session', async () => {

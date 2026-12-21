@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { env } from '../config/env';
 
 /** URL-safe random token. */
@@ -6,6 +6,9 @@ export const randomToken = (bytes = 32) => randomBytes(bytes).toString('base64ur
 
 /** SHA-256 hex, for high-entropy secrets (refresh tokens, recovery codes). Passwords use Argon2id. */
 export const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
+
+/** A secret only this server can work out from another one. */
+export const deriveSecret = (purpose: string, from: string) => createHmac('sha256', env.jwtSecret).update(`${purpose}:${from}`).digest('base64url');
 
 export function safeEqual(a: string, b: string): boolean {
   const x = Buffer.from(a);

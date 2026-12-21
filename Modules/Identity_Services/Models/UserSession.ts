@@ -6,6 +6,8 @@ export interface IUserSession {
   _id: string;
   user_id: string;
   refresh_token_hash: string;
+  /** When the refresh token was last replaced. */
+  refresh_rotated_at: Date | null;
   device_name: string | null;
   device_type: DeviceType;
   operating_system: string | null;
@@ -27,6 +29,7 @@ const userSessionSchema = new Schema<IUserSession>(
     _id: uuidId,
     user_id: ref('User'),
     refresh_token_hash: { type: String, required: true, select: false },
+    refresh_rotated_at: { type: Date, default: null },
     device_name: { type: String, maxlength: 150, default: null },
     device_type: { type: String, enum: DEVICE_TYPES, required: true, default: 'OTHER' },
     operating_system: { type: String, maxlength: 100, default: null },

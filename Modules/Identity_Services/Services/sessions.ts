@@ -1,14 +1,18 @@
 import { env } from '../../../config/env';
 import { AppError, notFound } from '../../../common/errors';
-import { randomToken, safeEqual, sha256 } from '../../../common/crypto';
+import { deriveSecret, randomToken, safeEqual, sha256 } from '../../../common/crypto';
 import { User, UserSession } from '../Models';
 import type { DeviceInfo } from './devices';
 import { signToken } from './tokens';
 
 // A session = one signed-in device. The client gets a short-lived access
 // token (JWT) and a refresh token "<sessionId>.<secret>". Only the secret's
-// SHA-256 is stored. Each refresh rotates the secret; presenting an old one
-// means it leaked, so the whole session is revoked.
+// SHA-256 is stored. Each refresh replaces the secret with one derived from it;
+// presenting an old one means it leaked, so the whole session is revoked.
+// Exception: for a minute after a refresh, the secret it replaced gets the same
+// answer again. Two tabs that refresh together, or a page reloaded before the
+// answer arrived, are not thieves.
+const REPLAY_MS = 60_000;
 
 export interface TokenPair {
   accessToken: string;
@@ -51,11 +55,17 @@ export async function refreshSession(refreshToken: string, device?: Partial<Devi
     await session.save();
     throw invalid;
   }
-  if (!safeEqual(session.refresh_token_hash, sha256(secret))) {
+  const next = deriveSecret('refresh', refreshToken);
+  const presented = sha256(secret);
+  const current = safeEqual(session.refresh_token_hash, presented);
+  const replay =
+    !current &&
+    session.kind !== 'ADMIN' &&
+    safeEqual(session.refresh_token_hash, sha256(next)) &&
+    Date.now() - (session.refresh_rotated_at?.getTime() ?? 0) < REPLAY_MS;
+  if (!current && !replay) {
     // An old refresh token came back: treat the session as stolen.
-    session.status = 'REVOKED';
-    session.revoked_at = new Date();
-    await session.save();
+    await revokeSession(session._id);
     throw invalid;
   }
   const user = await User.findById(session.user_id, { account_status: 1 }).lean();
@@ -63,13 +73,24 @@ export async function refreshSession(refreshToken: string, device?: Partial<Devi
     await revokeSession(session._id);
     throw new AppError('ACCOUNT_DISABLED', 'This account cannot sign in.');
   }
-  const next = randomToken(32);
-  session.refresh_token_hash = sha256(next);
-  session.last_used_at = new Date();
-  // Admin sessions keep their fixed end time; app sessions slide.
-  if (session.kind !== 'ADMIN') session.expires_at = refreshExpiry();
-  if (device?.ip_address) session.ip_address = device.ip_address;
-  await session.save();
+  if (current) {
+    const now = new Date();
+    // Only if the secret is still the one presented: a refresh at the same
+    // moment has already stored the same new secret.
+    await UserSession.updateOne(
+      { _id: session._id, status: 'ACTIVE', refresh_token_hash: presented },
+      {
+        $set: {
+          refresh_token_hash: sha256(next),
+          refresh_rotated_at: now,
+          last_used_at: now,
+          // Admin sessions keep their fixed end time; app sessions slide.
+          ...(session.kind !== 'ADMIN' && { expires_at: refreshExpiry() }),
+          ...(device?.ip_address && { ip_address: device.ip_address }),
+        },
+      },
+    );
+  }
   return tokensFor(session.user_id, session._id, next);
 }
 
