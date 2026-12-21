@@ -509,6 +509,7 @@ export function adminStreamingRouter() {
     res.json({ deleted: true });
   });
 
+
   r.get('/rules', licenses, validate({ query: z.object({ contentId: uuid.optional() }) }), async (_req, res) => res.json({ items: await admin.listRules(res.locals.query.contentId) }));
   r.post(
       '/rules',
