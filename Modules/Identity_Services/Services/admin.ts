@@ -132,6 +132,10 @@ export async function deleteUserForever(actor: Actor, targetId: string) {
   const { removeUserChatData } = await import('../../Community_Services/Services/groups');
   removed.ChatMember = await removeUserChatData(targetId, true);
 
+  // Their XP, trivia and duels.
+  const { removeUserArenaData } = await import('../../Arena_Services/Services/players');
+  removed.XpEvent = await removeUserArenaData(targetId, true);
+
   const own = [AuthIdentity, UserProfile, UserSession, UserSecurity, UserPreferences, EmailCode, AdminLoginChallenge] as mongoose.Model<any>[];
   for (const m of own) removed[m.modelName] = (await m.deleteMany({ user_id: targetId })).deletedCount ?? 0;
   await User.deleteOne({ _id: targetId });

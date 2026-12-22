@@ -269,3 +269,17 @@ the `mangawy-admin-local-api` launch configuration.
 - `GET /community/events` is the live stream (server-sent events). It is held in memory, so it is right for
   **one** API server; running several needs a shared bus in `Services/hub.ts`.
 - Closing an account leaves its groups; deleting it for good (admin) also erases what it wrote and sent there.
+
+## Arena
+
+`Modules/Arena_Services`, under `/api/v1/arena` (every route needs a sign-in). XP is written only by the server:
+
+- **Watching**: an episode or film counts once, when it was finished and enough time really passed. Watch history
+  from before the Arena is counted once when the server starts.
+- **Trivia**: questions come from the published catalogue (studio, year, characters, voice actors). The server
+  holds the answers and the 20-second clock. Trivia stays closed until the catalogue can fill a round.
+- **Duels**: two people, the same questions, two days to play. One duel a day with the same person gives XP.
+- **Quests, season event and badges** are worked out from those records. Days and weeks follow Cairo time.
+- `GET /arena/leaderboard` lists real accounts only; banned people and those who chose to hide are left out.
+
+Amounts and daily limits: `XP` and `DAILY` in `Services/xp.ts`. Manga gives no XP: chapters are not on the server yet.

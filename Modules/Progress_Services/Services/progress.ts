@@ -4,6 +4,7 @@
 import { notFound } from '../../../common/errors';
 import { publicMediaUrl } from '../../Media_Services/Services/storage';
 import { Anime, AnimeEpisode, AnimeSeason } from '../../Anime_Services/Models';
+import { syncWatching } from '../../Arena_Services/Services/xp';
 import { WatchingHistory, WatchingProgress } from '../Models';
 
 /** A viewing continues if touched within this window; otherwise a new history row starts. */
@@ -18,6 +19,11 @@ export interface ProgressInput {
   positionSeconds: number;
   durationSeconds?: number;
   clientUpdatedAt?: Date;
+}
+
+/** A finished episode gives XP. Never holds up or fails the progress update; the Arena page catches up anyway. */
+function countInArena(userId: string, episodeId: string) {
+  syncWatching(userId, episodeId).catch((e) => console.warn(`[arena] XP not counted yet: ${(e as Error).message}`));
 }
 
 async function episodeOr404(episodeId: string) {
@@ -54,6 +60,7 @@ export async function updateProgress(input: ProgressInput) {
   if (!row.completed_at && isComplete(position, duration, ep.outro_start_seconds)) row.completed_at = now;
   await row.save();
   await touchTitle(input.userId, ep.anime_id, ep._id, position, duration, row.completion_percentage, !!row.completed_at);
+  if (row.completed_at) countInArena(input.userId, ep._id);
   return { applied: true, completed: !!row.completed_at, progress: await animeProgress(input.userId, ep.anime_id) };
 }
 
@@ -69,6 +76,7 @@ export async function markWatched(userId: string, episodeId: string) {
     await row.save();
   }
   await touchTitle(userId, ep.anime_id, ep._id, duration, duration, 100, true);
+  countInArena(userId, ep._id);
   return { applied: true, completed: true, progress: await animeProgress(userId, ep.anime_id) };
 }
 

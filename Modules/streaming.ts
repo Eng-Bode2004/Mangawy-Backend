@@ -19,6 +19,9 @@ import { localStorageProvider, prepareMediaRoot } from './Media_Services/Service
 import { progressModels } from './Progress_Services/Models';
 import { progressRouter } from './Progress_Services/Routes';
 import { communityModels } from './Community_Services/Models';
+import { arenaModels } from './Arena_Services/Models';
+import { arenaRouter } from './Arena_Services/Routes';
+import { backfillArena } from './Arena_Services/Services/xp';
 import { shopModels } from './Shop_Services/Models';
 import { subscriptionModels } from './Subscription_Services';
 
@@ -50,7 +53,7 @@ export async function initStreaming(): Promise<string[]> {
   registerUploadJobs();
   registerMegaImportJob();
 
-  const models = [...animeModels, ...mediaModels, ...contentAccessModels, ...progressModels, ...subscriptionModels, ...integrationModels, ...shopModels, ...communityModels, BackgroundJob] as unknown as { modelName: string; syncIndexes(): Promise<unknown> }[];
+  const models = [...animeModels, ...mediaModels, ...contentAccessModels, ...progressModels, ...subscriptionModels, ...integrationModels, ...shopModels, ...communityModels, ...arenaModels, BackgroundJob] as unknown as { modelName: string; syncIndexes(): Promise<unknown> }[];
   const results = await Promise.allSettled(models.map((m) => m.syncIndexes()));
   results.forEach((r, i) => r.status === 'rejected' && warn(`indexes of ${models[i]!.modelName}`, r.reason));
   await attempt('audit indexes', syncAuditIndexes);
@@ -58,6 +61,7 @@ export async function initStreaming(): Promise<string[]> {
     const keyed = await backfillTitleKeys();
     if (keyed) console.info(`[catalog] title keys added to ${keyed} titles`);
   });
+  await attempt('arena', backfillArena);
   await attempt('media folder', async () => {
     const fellBack = await prepareMediaRoot();
     if (fellBack) warn('media folder', new Error(fellBack));
@@ -86,6 +90,7 @@ export function streamingRouter() {
   r.use('/ai', aiRouter());
   r.use('/stream', streamRouter());
   r.use('/progress', progressRouter());
+  r.use('/arena', arenaRouter());
   r.use('/admin/catalog', adminCatalogRouter());
   r.use('/admin/streaming', adminStreamingRouter());
   r.use('/admin/import', adminImportRouter());

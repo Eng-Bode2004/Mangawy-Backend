@@ -148,6 +148,8 @@ export async function deleteAccount(userId: string, password?: string) {
   await revokeAllSessions(userId);
   const { removeUserChatData } = await import('../../Community_Services/Services/groups');
   await removeUserChatData(userId, false);
+  const { removeUserArenaData } = await import('../../Arena_Services/Services/players');
+  await removeUserArenaData(userId, false);
 }
 
 // ── Linked sign-in methods ──────────────────────────────────────────────
