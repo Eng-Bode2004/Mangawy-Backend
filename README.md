@@ -268,6 +268,8 @@ the `mangawy-admin-local-api` launch configuration.
   if a private group is made public, its earlier messages stay with the people who were there.
 - `GET /community/events` is the live stream (server-sent events). It is held in memory, so it is right for
   **one** API server; running several needs a shared bus in `Services/hub.ts`.
+- Pictures (here and in shops) go to the media bucket. If the bucket refuses one or loses it, the picture is kept in
+  MongoDB (`image_blobs`) and the reason is logged as `[pictures] storage failed`: look for that line if it repeats.
 - Closing an account leaves its groups; deleting it for good (admin) also erases what it wrote and sent there.
 
 ## Arena
@@ -276,10 +278,17 @@ the `mangawy-admin-local-api` launch configuration.
 
 - **Watching**: an episode or film counts once, when it was finished and enough time really passed. Watch history
   from before the Arena is counted once when the server starts.
-- **Trivia**: questions come from the published catalogue (studio, year, characters, voice actors). The server
-  holds the answers and the 20-second clock. Trivia stays closed until the catalogue can fill a round.
+- **Trivia** (`Services/questions.ts` makes the questions, `Services/trivia.ts` runs the rounds): eight kinds of
+  questions from the published catalogue. The server holds the answers and the clock, and never sends the subject
+  when it is the answer. Trivia stays closed until the catalogue can fill a round.
+  - `CLASSIC`: 5 questions, own topic and level. Three helps, once each (50:50, more time, another question).
+  - `DAILY`: 7 questions, the same for everyone that day (`trivia_days`), one try, no helps.
+  - `SURVIVAL`: until the third mistake, harder as it goes.
 - **Duels**: two people, the same questions, two days to play. One duel a day with the same person gives XP.
-- **Quests, season event and badges** are worked out from those records. Days and weeks follow Cairo time.
+- **Quests, season event and badges** are worked out from those records. Days and weeks follow Cairo time. Each
+  player gets three daily quests, picked from the date and their id, and may swap one a day; three of the six
+  weekly quests change every week. Collecting a whole list pays a bonus.
 - `GET /arena/leaderboard` lists real accounts only; banned people and those who chose to hide are left out.
+  `GET /arena/groups` ranks Community groups by their ten best members; private groups show only to their members.
 
 Amounts and daily limits: `XP` and `DAILY` in `Services/xp.ts`. Manga gives no XP: chapters are not on the server yet.

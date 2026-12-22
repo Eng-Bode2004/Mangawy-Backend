@@ -5,9 +5,10 @@ import { User } from '../../Identity_Services/Models';
 import { USABLE_STATUSES } from '../../../common/constants';
 import { peopleOf } from '../../Community_Services/Services/groups';
 import { isOnline, tellUsers } from '../../Community_Services/Services/hub';
-import { Duel, TriviaRound, XpEvent, type IDuel, type ITriviaRound } from '../Models';
+import { Duel, TriviaRound, XpEvent, type IDuel, type ITriviaRound, type Topic } from '../Models';
 import { dayKey } from './time';
-import { requireQuestions, roundDto } from './trivia';
+import { requireQuestions } from './questions';
+import { roundDto } from './trivia';
 import { DAILY, XP, award } from './xp';
 
 const LIFE_MS = 48 * 3600_000;
@@ -76,6 +77,7 @@ async function dtos(duels: Omit<IDuel, 'questions'>[], userId: string) {
       id: d._id,
       state: d.state,
       kind: d.kind,
+      topic: d.topic ?? 'mixed',
       joined: inside,
       createdByMe: d.creator_id === userId,
       other: (otherId && people.get(otherId)) || null,
@@ -112,6 +114,13 @@ export async function duelStats(userId: string) {
   return { won, draws, lost: played - won - draws };
 }
 
+/** How these two did against each other, from the first one's side. */
+export async function versus(userId: string, otherId: string) {
+  const rows = await Duel.find({ state: 'FINISHED', $or: [{ creator_id: userId, opponent_id: otherId }, { creator_id: otherId, opponent_id: userId }] }, { winner_id: 1 }).lean();
+  const of = (id: string | null) => rows.filter((r) => r.winner_id === id).length;
+  return { won: of(userId), lost: of(otherId), draws: of(null) };
+}
+
 /** Duels waiting for this person to play. */
 export async function turnsOf(userId: string) {
   const running = await Duel.find({ ...mine(userId), state: { $in: ['OPEN', 'ACTIVE'] }, expires_at: { $gt: new Date() } }, { _id: 1 }).lean();
@@ -130,11 +139,11 @@ export async function oneDuel(duelId: string, userId: string) {
 
 // ── Starting and joining ────────────────────────────────────────────────
 
-async function create(userId: string, kind: IDuel['kind'], opponentId: string | null) {
+async function create(userId: string, kind: IDuel['kind'], opponentId: string | null, topic: Topic = 'mixed') {
   if ((await Duel.countDocuments({ creator_id: userId, state: { $in: ['OPEN', 'ACTIVE'] }, expires_at: { $gt: new Date() } })) >= MAX_WAITING) {
     throw refuse('TOO_MANY_DUELS', 'Finish the duels you already started first.');
   }
-  return Duel.create({ creator_id: userId, opponent_id: opponentId, kind, state: opponentId ? 'ACTIVE' : 'OPEN', questions: await requireQuestions(), expires_at: new Date(Date.now() + LIFE_MS) });
+  return Duel.create({ creator_id: userId, opponent_id: opponentId, kind, topic, state: opponentId ? 'ACTIVE' : 'OPEN', questions: await requireQuestions({ topic }), expires_at: new Date(Date.now() + LIFE_MS) });
 }
 
 async function take(filter: object, userId: string) {
@@ -155,19 +164,19 @@ export async function findOpponent(userId: string) {
   return oneDuel(d._id, userId);
 }
 
-export async function linkDuel(userId: string) {
+export async function linkDuel(userId: string, topic?: Topic) {
   await closeOld(userId);
-  return oneDuel((await create(userId, 'LINK', null))._id, userId);
+  return oneDuel((await create(userId, 'LINK', null, topic))._id, userId);
 }
 
-export async function challenge(userId: string, opponentId: string) {
+export async function challenge(userId: string, opponentId: string, topic?: Topic) {
   if (opponentId === userId) throw refuse('SELF', 'You cannot duel yourself.');
   const other = await User.findOne({ _id: opponentId, account_status: { $in: USABLE_STATUSES } }, { _id: 1 }).lean();
   if (!other) throw notFound('Player');
   await closeOld(userId);
   const between = await Duel.findOne({ state: 'ACTIVE', $or: [{ creator_id: userId, opponent_id: opponentId }, { creator_id: opponentId, opponent_id: userId }] }).lean();
   if (between) return oneDuel(between._id, userId);
-  const d = await create(userId, 'DIRECT', opponentId);
+  const d = await create(userId, 'DIRECT', opponentId, topic);
   tell(d, [opponentId], 'challenge');
   return oneDuel(d._id, userId);
 }

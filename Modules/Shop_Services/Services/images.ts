@@ -1,63 +1,15 @@
-// Shop logos, banners and product photos: small pictures the owner uploads.
-// They go to the storage bucket when there is one (else MEDIA_ROOT) and are
+// Shop logos, banners and product photos: small pictures the owner uploads,
 // always read through this API, so no public bucket address is needed.
-import { mkdir, writeFile } from 'node:fs/promises';
-import path from 'node:path';
 import { AppError } from '../../../common/errors';
 import { MediaAsset } from '../../Media_Services/Models';
-import { bucketKey, deleteFromStorage, localPath, readObject, s3Client, storageError, storageForNewMedia, storageProviderById } from '../../Media_Services/Services/storage';
+import { MAX_IMAGE_BYTES, deleteStoredImage, readStoredImage, storeImage } from '../../Media_Services/Services/smallImages';
 import { Shop, ShopItem } from '../Models';
 
-export const MAX_IMAGE_BYTES = 3 * 1024 * 1024;
+export { MAX_IMAGE_BYTES };
 const UNUSED_AFTER_MS = 24 * 3600 * 1000;
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 
-/** What the bytes really are, whatever the upload called itself. */
-function sniff(b: Uint8Array): { mime: string; ext: string } | null {
-  const ascii = (from: number, to: number) => String.fromCharCode(...b.subarray(from, to));
-  if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return { mime: 'image/jpeg', ext: 'jpg' };
-  if (b[0] === 0x89 && ascii(1, 4) === 'PNG') return { mime: 'image/png', ext: 'png' };
-  if (ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP') return { mime: 'image/webp', ext: 'webp' };
-  return null;
-}
-
 export const shopImageUrl = (id: string, apiBase: string) => `${apiBase}/api/v1/media/public/shop/${id}`;
-
-/** Checks an uploaded picture, stores it under `folder` and returns its id. Also used for community pictures. */
-export async function storeImage(ownerId: string, folder: string, bytes: Uint8Array, visibility: 'PUBLIC' | 'RESTRICTED') {
-  if (!bytes.length) throw new AppError('VALIDATION_FAILED', 'The picture is empty.', { field: 'images' });
-  if (bytes.length > MAX_IMAGE_BYTES) throw new AppError('VALIDATION_FAILED', 'The picture is too big (3 MB at most).', { field: 'images' });
-  const type = sniff(bytes);
-  if (!type) throw new AppError('VALIDATION_FAILED', 'Use a JPG, PNG or WebP picture.', { field: 'images' });
-
-  const id = crypto.randomUUID();
-  const key = `${folder}/${id}.${type.ext}`;
-  const provider = await storageForNewMedia();
-  if (provider.provider_type === 'LOCAL') {
-    try {
-      await mkdir(path.dirname(localPath(key)), { recursive: true });
-      await writeFile(localPath(key), bytes);
-    } catch (e) {
-      throw storageError(e);
-    }
-  } else {
-    await s3Client().write(bucketKey(key, visibility), bytes, { type: type.mime });
-  }
-  await MediaAsset.create({
-    _id: id,
-    storage_provider_id: provider._id,
-    storage_key: key,
-    file_name: `${id}.${type.ext}`,
-    mime_type: type.mime,
-    file_extension: type.ext,
-    file_size_bytes: bytes.length,
-    media_type: 'IMAGE',
-    processing_status: 'READY',
-    visibility,
-    uploaded_by: ownerId,
-  });
-  return id;
-}
 
 export async function uploadShopImage(ownerId: string, bytes: Uint8Array, apiBase: string) {
   const id = await storeImage(ownerId, `shops/${ownerId}`, bytes, 'PUBLIC');
@@ -74,13 +26,7 @@ export async function ownImageIds(ownerId: string, refs: string[], field: string
   return unique;
 }
 
-export async function readShopImage(id: string) {
-  const asset = await MediaAsset.findOne({ _id: id, visibility: 'PUBLIC', storage_key: { $regex: '^shops/' } }).lean();
-  const provider = asset ? await storageProviderById(asset.storage_provider_id) : null;
-  if (!asset || !provider) return null;
-  const bytes = await readObject(provider, asset.storage_key, AbortSignal.timeout(15_000), MAX_IMAGE_BYTES, 'PUBLIC').catch(() => null);
-  return bytes ? { bytes, mime: asset.mime_type } : null;
-}
+export const readShopImage = async (id: string) => readStoredImage(await MediaAsset.findOne({ _id: id, visibility: 'PUBLIC', storage_key: { $regex: '^shops/' } }).lean());
 
 /** Deletes pictures from storage and the database. A file storage refuses to delete keeps its row, so a later clean-up tries again. */
 export async function deleteImages(ids: (string | null)[]) {
@@ -88,9 +34,7 @@ export async function deleteImages(ids: (string | null)[]) {
   let deleted = 0;
   for (const a of assets) {
     try {
-      const provider = await storageProviderById(a.storage_provider_id);
-      if (provider) await deleteFromStorage(provider, a.storage_key, { visibility: 'PUBLIC' });
-      await MediaAsset.deleteOne({ _id: a._id });
+      await deleteStoredImage(a);
       deleted++;
     } catch (e) {
       console.error('[shops] could not delete picture', a._id, e);

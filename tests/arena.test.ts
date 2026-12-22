@@ -8,9 +8,9 @@ import { MemoryMailer } from '../infrastructure/email/mailer';
 import { Anime, AnimeCharacter, AnimeEpisode, AnimeSeason, Character, Person } from '../Modules/Anime_Services/Models';
 import { ArenaPlayer, Duel, TriviaRound, XpEvent, arenaModels } from '../Modules/Arena_Services/Models';
 import { leaderboard, overview, removeUserArenaData } from '../Modules/Arena_Services/Services/players';
-import { claim } from '../Modules/Arena_Services/Services/quests';
+import { forgetPool } from '../Modules/Arena_Services/Services/questions';
+import { DAILY_LISTS, claim, dailyFor, weeklyFor } from '../Modules/Arena_Services/Services/quests';
 import { dayKey, dayOf, seasonOf, streakOf, weekOf } from '../Modules/Arena_Services/Services/time';
-import { forgetPool } from '../Modules/Arena_Services/Services/trivia';
 import { award, backfillArena, syncWatching } from '../Modules/Arena_Services/Services/xp';
 import { initIdentity } from '../Modules/Identity_Services';
 import { User } from '../Modules/Identity_Services/Models';
@@ -56,7 +56,7 @@ async function title(name: string, i: number, format: 'TV' | 'MOVIE' = 'TV') {
 async function playRound(who: Who, roundId: string, right: number) {
   const { questions } = (await TriviaRound.findById(roundId).lean())!;
   let last: Json;
-  for (let i = 0; i < questions.length; i++) {
+  for (let i = 0; i < questions.length && !last?.body.finished; i++) {
     expect((await api('POST', `/arena/rounds/${roundId}/question`, {}, who)).status).toBe(200);
     const a = questions[i]!.answer;
     last = await api('POST', `/arena/rounds/${roundId}/answer`, { index: i, choice: i < right ? a : (a + 1) % 4 }, who);
@@ -155,7 +155,9 @@ describe('quests', () => {
     for (const e of titles[2]!.episodes.slice(0, 5)) await watched(a, e);
     const before = await overview(a.id);
     expect(before.xp).toBe(50);
-    expect(before.daily.items.find((q) => q.id === 'daily-episode')).toMatchObject({ value: 1, claimed: false });
+    // The first quest of the day is always about watching.
+    expect(before.daily.items[0]).toMatchObject({ id: dailyFor(a.id, dayKey(new Date()))[0]!.id, claimed: false });
+    expect(before.daily.items[0]!.value).toBeGreaterThan(0);
     expect(before.weekly.items.find((q) => q.id === 'weekly-episodes')).toMatchObject({ value: 5, target: 5, claimed: false });
     expect(before.weekly.items.find((q) => q.id === 'weekly-new-series')).toMatchObject({ value: 1 });
     await Promise.all([1, 2, 3].map(() => api('POST', '/arena/quests/weekly-episodes/claim', {}, a)));
@@ -164,6 +166,48 @@ describe('quests', () => {
     expect(after.weekly.items.find((q) => q.id === 'weekly-episodes')!.claimed).toBe(true);
     expect(after.season.tasks.find((t) => t.id === 'season-quests')!.value).toBe(1);
     expect((await claim(a.id, 'season').catch((e) => e)).details).toEqual({ reason: 'NOT_FINISHED' });
+  });
+
+  test('every player gets one from each list, others tomorrow, and the week changes', () => {
+    const day = dailyFor('someone', '2026-12-22');
+    expect(day.map((q, i) => DAILY_LISTS[i]!.includes(q))).toEqual([true, true, true]);
+    expect(dailyFor('someone', '2026-12-22')).toEqual(day);
+    const seen = new Set(Array.from({ length: 30 }, (_, i) => dailyFor('someone', `2026-11-${i + 1}`).map((q) => q.id)).flat());
+    expect(seen.size).toBe(9);
+    const weeks = Array.from({ length: 12 }, (_, i) => weeklyFor(`2026-w${i}`));
+    expect(weeks.every((w) => new Set(w.map((q) => q.id)).size === 6)).toBe(true);
+    expect(new Set(weeks.flat().map((q) => q.id)).size).toBe(10);
+  });
+
+  test('one swap a day, and collecting everything opens the bonus once', async () => {
+    const a = await account();
+    const items = async () => (await api('GET', '/arena/me', undefined, a)).body.daily;
+    const before = await items();
+    expect(before.canSwap).toBe(true);
+    const [, second, third] = before.items.map((q: Json) => q.id);
+    const both = await Promise.all([second, third].map((id) => api('POST', `/arena/quests/${id}/swap`, {}, a)));
+    expect(both.some((r) => r.status === 200)).toBe(true);
+    const after = await items();
+    expect(after.canSwap).toBe(false);
+    expect(after.items.filter((q: Json, i: number) => q.id !== before.items[i].id)).toHaveLength(1);
+    expect((await api('POST', `/arena/quests/${after.items[1].id}/swap`, {}, a)).body.error.details.reason).toBe('SWAPPED');
+
+    // Enough of everything for whatever three quests this player was given.
+    for (const e of [...titles[4]!.episodes.slice(0, 2), titles[5]!.episodes[0]!]) await watched(a, e);
+    await playRound(a, (await api('POST', '/arena/trivia', { mode: 'DAILY' }, a)).body.id, 7);
+    await playRound(a, (await api('POST', '/arena/trivia', { mode: 'SURVIVAL' }, a)).body.id, 99);
+    await playRound(a, (await api('POST', '/arena/trivia', {}, a)).body.id, 5);
+    const b = await account();
+    const d = (await api('POST', '/arena/duels/challenge', { userId: b.id }, a)).body;
+    await playDuel(a, d.id, 5);
+    await playDuel(b, d.id, 0);
+    expect((await items()).bonus).toMatchObject({ value: 0, target: 3, claimed: false });
+    const xp = (await overview(a.id)).xp;
+    const got = (await api('POST', '/arena/quests/claim-all', {}, a)).body;
+    expect((await items()).bonus).toMatchObject({ value: 3, claimed: true });
+    expect(got.count).toBeGreaterThanOrEqual(4);
+    expect((await overview(a.id)).xp).toBe(xp + got.xp);
+    expect((await api('POST', '/arena/quests/claim-all', {}, a)).body).toEqual({ xp: 0, count: 0 });
   });
 
   test('a series started before this week is not new', async () => {
@@ -184,11 +228,13 @@ describe('trivia', () => {
       expect(new Set(q.options).size).toBe(4);
       const t = titles.concat(movie).find((x) => x.anime.title === (q.show ?? q.subject) || x.anime.title === q.options[q.answer])!;
       if (q.kind === 'year') expect(q.options[q.answer]).toBe(String(t.anime.season_year));
+      if (q.kind === 'oldest') expect(Math.min(...q.options.map((o) => titles.concat(movie).find((x) => x.anime.title === o)!.anime.season_year))).toBe(t.anime.season_year);
       if (q.kind === 'studio') expect(q.options[q.answer]).toBe(t.anime.studios[0]);
       if (q.kind === 'voiceActor') expect(q.options[q.answer]!.split(' ')[1]).toBe(q.subject.split(' ')[1]!);
     }
     const open = await api('POST', `/arena/rounds/${round.id}/question`, {}, a);
     expect(JSON.stringify(open.body.question)).not.toContain('answer');
+    expect(open.body.review).toBeNull();
     expect(open.body.msLeft).toBeGreaterThan(15_000);
     // Starting again gives the same round, not easier questions.
     expect((await api('POST', '/arena/trivia', {}, a)).body.id).toBe(round.id);
@@ -227,6 +273,126 @@ describe('trivia', () => {
     const xp = [];
     for (let i = 0; i < 6; i++) xp.push((await playRound(a, (await api('POST', '/arena/trivia', {}, a)).body.id, 2)).xp);
     expect(xp).toEqual([10, 10, 10, 10, 10, 0]);
+  });
+});
+
+describe('trivia modes', () => {
+  const start = async (who: Who, want: object) => (await api('POST', '/arena/trivia', want, who)).body;
+
+  test('daily challenge: same questions for everyone, once, without helps, with its own board', async () => {
+    const [a, b, c] = [await account(), await account(), await account()];
+    const rounds = await Promise.all([a, b, c].map((w) => start(w, { mode: 'DAILY' })));
+    expect(rounds[0]).toMatchObject({ mode: 'DAILY', total: 7, helps: null, lives: null });
+    const stored = await TriviaRound.find({ _id: { $in: rounds.map((r) => r.id) } }).lean();
+    expect(stored[1]!.questions).toEqual(stored[0]!.questions);
+    expect(stored[2]!.questions).toEqual(stored[0]!.questions);
+    await api('POST', `/arena/rounds/${rounds[0].id}/question`, {}, a);
+    expect((await api('POST', `/arena/rounds/${rounds[0].id}/help`, { kind: 'fifty' }, a)).body.error.details.reason).toBe('NO_HELPS');
+    expect(await playRound(a, rounds[0].id, 7)).toMatchObject({ finished: true, correct: 7, xp: 7 * 8 + 15 });
+    await playRound(b, rounds[1].id, 3);
+    await playRound(c, rounds[2].id, 6);
+    // Coming back shows the result, not a second try. It does not use up a normal round either.
+    expect(await start(a, { mode: 'DAILY' })).toMatchObject({ id: rounds[0].id, finished: true, xp: 71 });
+    expect((await overview(a.id)).trivia).toMatchObject({ xpRoundsLeft: 5, daily: { finished: true, correct: 7, total: 7 } });
+    await api('PATCH', '/arena/me', { hidden: true }, c);
+    const { items } = (await api('GET', '/arena/trivia/board?mode=DAILY', undefined, b)).body;
+    const place = (w: Who) => items.findIndex((p: Json) => p.id === w.id);
+    expect(place(a)).toBeGreaterThanOrEqual(0);
+    expect(place(b)).toBeGreaterThan(place(a));
+    expect(place(c)).toBe(-1);
+    expect(items[place(b)]).toMatchObject({ me: true, correct: 3 });
+  });
+
+  test('survival ends at the third mistake', async () => {
+    const a = await account();
+    const round = await start(a, { mode: 'SURVIVAL' });
+    expect(round).toMatchObject({ mode: 'SURVIVAL', lives: 3 });
+    const { questions } = (await TriviaRound.findById(round.id).lean())!;
+    expect(questions[0]!.level).toBe('easy');
+    let last: Json;
+    for (const [i, right] of [true, false, true, false, false].entries()) {
+      await api('POST', `/arena/rounds/${round.id}/question`, {}, a);
+      last = (await api('POST', `/arena/rounds/${round.id}/answer`, { index: i, choice: right ? questions[i]!.answer : null }, a)).body;
+    }
+    expect(last).toMatchObject({ finished: true, lives: 0, correct: 2, xp: 4 });
+    expect(last.review).toHaveLength(5);
+    expect((await overview(a.id)).trivia.survival).toEqual({ best: 2, bestThisWeek: 2 });
+    expect((await start(a, { mode: 'SURVIVAL' })).id).not.toBe(round.id);
+  });
+
+  test('topics and levels: harder is quicker and worth more; an empty topic says so', async () => {
+    const a = await account();
+    const hard = await start(a, { topic: 'facts', level: 'hard' });
+    expect(hard).toMatchObject({ topic: 'facts', level: 'hard', seconds: 12 });
+    const kinds = (await TriviaRound.findById(hard.id).lean())!.questions.map((q) => q.kind);
+    expect(kinds.every((k) => ['studio', 'year', 'oldest', 'episodes'].includes(k))).toBe(true);
+    expect(await playRound(a, hard.id, 5)).toMatchObject({ xp: 5 * 7 + 10 });
+    expect((await overview(a.id)).badges.find((x) => x.id === 'trivia-hard')!.earned).toBe(true);
+    // The test catalogue has no pictures.
+    expect((await api('POST', '/arena/trivia', { topic: 'pictures' }, a)).body.error.details.reason).toBe('TOPIC_EMPTY');
+    expect((await api('POST', '/arena/trivia', { topic: 'nope' }, a)).status).toBe(400);
+  });
+
+  test('helps: each once, and none gives the answer away', async () => {
+    const a = await account();
+    const round = await start(a, {});
+    const use = (kind: string) => api('POST', `/arena/rounds/${round.id}/help`, { kind }, a);
+    expect((await use('fifty')).body.error.details.reason).toBe('NOT_OPEN');
+    await api('POST', `/arena/rounds/${round.id}/question`, {}, a);
+    const stored = async () => (await TriviaRound.findById(round.id).lean())!;
+    const first = (await use('fifty')).body;
+    expect(first.hidden).toHaveLength(2);
+    expect(first.hidden).not.toContain((await stored()).questions[0]!.answer);
+    expect(first.helps).toEqual({ fifty: false, time: true, swap: true });
+    expect((await use('fifty')).body.hidden).toEqual(first.hidden);
+    const longer = (await use('time')).body;
+    expect(longer.seconds).toBe(30);
+    expect(longer.msLeft).toBeGreaterThan(20_000);
+    const old = (await stored()).questions[0]!.subject;
+    const swapped = (await use('swap')).body;
+    expect((await stored()).questions[0]!.subject).not.toBe(old);
+    expect(swapped).toMatchObject({ index: 0, hidden: [], seconds: 20, helps: { fifty: false, time: false, swap: false } });
+    // The subject is the answer here, so it must not be sent before answering.
+    await TriviaRound.updateOne({ _id: round.id }, { $set: { 'questions.0.kind': 'oldest' } });
+    expect((await api('POST', `/arena/rounds/${round.id}/question`, {}, a)).body.question.subject).toBe('');
+  });
+});
+
+describe('players and groups', () => {
+  test('a card shows badges and results against you, unless hidden', async () => {
+    const [a, b] = [await account(), await account()];
+    await watched(a, titles[0]!.episodes[0]!);
+    await syncWatching(a.id);
+    const d = (await api('POST', '/arena/duels/challenge', { userId: b.id, topic: 'facts' }, a)).body;
+    expect(d.topic).toBe('facts');
+    await playDuel(a, d.id, 5);
+    await playDuel(b, d.id, 1);
+    expect((await api('PATCH', '/arena/me', { badge: 'duel-50' }, a)).body.error.details.reason).toBe('BADGE_LOCKED');
+    expect((await api('PATCH', '/arena/me', { badge: 'duel-1' }, a)).body).toEqual({ hidden: false, badge: { id: 'duel-1', emoji: '⚔️' } });
+    const card = (await api('GET', `/arena/players/${a.id}`, undefined, b)).body;
+    expect(card).toMatchObject({ username: a.name, me: false, badge: { id: 'duel-1' }, versus: { won: 0, lost: 1, draws: 0 }, stats: { episodes: 1, duels: { won: 1 } } });
+    expect(card.badges.map((x: Json) => x.id)).toContain('first-episode');
+    expect(JSON.stringify(card)).not.toContain('@example.com');
+    await api('PATCH', '/arena/me', { hidden: true }, a);
+    expect((await api('GET', `/arena/players/${a.id}`, undefined, b)).status).toBe(403);
+    expect((await api('GET', `/arena/players/${a.id}`, undefined, a)).status).toBe(200);
+    expect((await api('GET', `/arena/players/${crypto.randomUUID()}`, undefined, a)).status).toBe(404);
+  });
+
+  test('groups are ranked by what members earned; private ones only for members', async () => {
+    const [a, b] = [await account(), await account()];
+    await award(a.id, 'QUEST', 'g', 40_000);
+    await award(b.id, 'QUEST', 'g', 30_000);
+    const make = async (name: string, visibility: string) => (await api('POST', '/community/groups', { name, emoji: '⚔️', visibility }, a)).body;
+    const [open, secret] = [await make('Open crew', 'PUBLIC'), await make('Secret crew', 'PRIVATE')];
+    await api('POST', `/community/groups/${open.id}/join`, {}, b);
+    const board = async (w: Who) => (await api('GET', '/arena/groups?span=season', undefined, w)).body.items as Json[];
+    const mine = await board(a);
+    expect(mine[0]).toMatchObject({ id: open.id, rank: 1, xp: 70_000, mine: true, members: 2 });
+    expect(mine.find((g) => g.id === secret.id)).toMatchObject({ xp: 40_000 });
+    expect((await board(b)).some((g) => g.id === secret.id)).toBe(false);
+    // Their points would lead the leaderboards below.
+    for (const w of [a, b]) await removeUserArenaData(w.id, true);
   });
 });
 

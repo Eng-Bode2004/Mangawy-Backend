@@ -4,8 +4,22 @@ import { WatchingHistory } from '../../Progress_Services/Models';
 import { ArenaPlayer, XpEvent, type IXpEvent, type XpKind } from '../Models';
 import { dayKey } from './time';
 
-export const XP = { episode: 10, movie: 30, triviaCorrect: 5, triviaPerfect: 10, duelWin: 30, duelDraw: 15, duelLoss: 5 } as const;
-/** Past these, things still count for quests and records but give no XP that day. */
+export const XP = {
+  episode: 10,
+  movie: 30,
+  /** A right answer in a classic round, by level. */
+  byLevel: { easy: 4, normal: 5, hard: 7 },
+  triviaCorrect: 5,
+  triviaPerfect: 10,
+  dailyCorrect: 8,
+  dailyPerfect: 15,
+  survivalCorrect: 2,
+  survivalMost: 40,
+  duelWin: 30,
+  duelDraw: 15,
+  duelLoss: 5,
+} as const;
+/** `rounds`: classic and survival together. Past these, things still count for quests and records but give no XP that day. */
 export const DAILY = { episodes: 24, rounds: 5, duels: 5 } as const;
 
 /** Part of an episode that must really have played (2× speed and skipped credits are fine). */

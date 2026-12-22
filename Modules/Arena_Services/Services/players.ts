@@ -1,51 +1,75 @@
 // A player's page and the leaderboards. Everyone listed is a real account.
 import { USABLE_STATUSES } from '../../../common/constants';
+import { AppError, notFound } from '../../../common/errors';
 import { Anime, AnimeEpisode } from '../../Anime_Services/Models';
-import { ChatMember } from '../../Community_Services/Models';
+import { ChatGroup, ChatMember } from '../../Community_Services/Models';
 import { peopleOf } from '../../Community_Services/Services/groups';
 import { isOnline, tellUsers } from '../../Community_Services/Services/hub';
+import { photoUrl } from '../../Community_Services/Services/images';
 import { User } from '../../Identity_Services/Models';
 import { ArenaPlayer, Duel, TriviaRound, XpEvent } from '../Models';
-import { duelStats, turnsOf } from './duels';
-import { PLAYED, SEASON_BADGES, quests } from './quests';
-import { dayKey, dayOf, seasonOf, streakOf, weekOf, type SeasonName } from './time';
-import { QUESTIONS, WIN_AT, buildQuestions } from './trivia';
+import { duelStats, turnsOf, versus } from './duels';
+import { PLAYED, SEASON_BADGES, quests, targetOf } from './quests';
+import { dayKey, seasonOf, streakOf, weekOf, type SeasonName } from './time';
+import { WON, triviaOf } from './trivia';
 import { DAILY, XP, syncWatching } from './xp';
 
 const sumSince = async (userId: string, from: Date) =>
   (await XpEvent.aggregate<{ xp: number }>([{ $match: { user_id: userId, at: { $gte: from } } }, { $group: { _id: null, xp: { $sum: '$xp' } } }]))[0]?.xp ?? 0;
 
-/** What the badges need, and how far along the player is. */
+/** Every badge with how far along the player is, and the totals behind them. */
 async function badges(userId: string, duelsWon: number, bestStreak: number) {
-  const [watched, perfect, triviaWins, seasons] = await Promise.all([
+  const [watched, triviaWins, [rounds], seasons] = await Promise.all([
     XpEvent.aggregate<{ _id: boolean; n: number }>([{ $match: { user_id: userId, kind: 'EPISODE' } }, { $group: { _id: '$is_movie', n: { $sum: 1 } } }]),
-    TriviaRound.countDocuments({ user_id: userId, finished_at: { $ne: null }, correct: QUESTIONS }),
-    TriviaRound.countDocuments({ user_id: userId, duel_id: null, finished_at: { $ne: null }, correct: { $gte: WIN_AT } }),
+    TriviaRound.countDocuments({ user_id: userId, duel_id: null, finished_at: { $ne: null }, ...WON }),
+    TriviaRound.aggregate<{ right: number; perfect: number; dailies: number; survival: number; hard: number }>([
+      { $match: { user_id: userId, finished_at: { $ne: null } } },
+      { $set: { perfect: { $eq: ['$correct', { $size: '$questions' }] } } },
+      {
+        $group: {
+          _id: null,
+          right: { $sum: '$correct' },
+          perfect: { $sum: { $cond: ['$perfect', 1, 0] } },
+          hard: { $sum: { $cond: [{ $and: ['$perfect', { $eq: ['$level', 'hard'] }] }, 1, 0] } },
+          dailies: { $sum: { $cond: [{ $eq: ['$mode', 'DAILY'] }, 1, 0] } },
+          survival: { $max: { $cond: [{ $eq: ['$mode', 'SURVIVAL'] }, '$correct', 0] } },
+        },
+      },
+    ]),
     XpEvent.find({ user_id: userId, kind: 'SEASON' }, { ref: 1 }).sort({ at: 1 }).lean(),
   ]);
   const movies = watched.find((w) => w._id)?.n ?? 0;
   const episodes = watched.reduce((s, w) => s + w.n, 0);
-  const list = (
-    [
-      ['first-episode', '🎬', episodes, 1],
-      ['episodes-10', '🍿', episodes, 10],
-      ['episodes-50', '📺', episodes, 50],
-      ['episodes-200', '🌌', episodes, 200],
-      ['movies-5', '🎞️', movies, 5],
-      ['trivia-perfect', '🎯', perfect, 1],
-      ['trivia-25', '🧠', triviaWins, 25],
-      ['duel-1', '⚔️', duelsWon, 1],
-      ['duel-10', '🏆', duelsWon, 10],
-      ['streak-7', '🔥', bestStreak, 7],
-      ['streak-30', '☄️', bestStreak, 30],
-    ] as const
-  ).map(([id, emoji, value, target]) => ({ id: id as string, emoji: emoji as string, value: Math.min(value, target), target: target as number, earned: value >= target }));
-  for (const s of seasons) {
-    const [name, year] = s.ref.split('-') as [SeasonName, string];
-    list.push({ id: `season-${name}-${year}`, emoji: SEASON_BADGES[name], value: 1, target: 1, earned: true });
-  }
-  return { badges: list, episodes, movies, triviaWins };
+  const { right = 0, perfect = 0, dailies = 0, survival = 0, hard = 0 } = rounds ?? {};
+  const value: Record<string, number> = { episodes, movies, right, perfect, dailies, survival, hard, triviaWins, duelsWon, bestStreak };
+  const list = BADGES.map(({ id, emoji, of, target }) => ({ id, emoji, value: Math.min(value[of]!, target), target, earned: value[of]! >= target }));
+  for (const s of seasons) list.push({ id: `season-${s.ref}`, emoji: emojiOf(`season-${s.ref}`)!, value: 1, target: 1, earned: true });
+  return { badges: list, episodes, movies, triviaWins, right, survival, dailies };
 }
+
+const BADGES = [
+  { id: 'first-episode', emoji: '🎬', of: 'episodes', target: 1 },
+  { id: 'episodes-10', emoji: '🍿', of: 'episodes', target: 10 },
+  { id: 'episodes-50', emoji: '📺', of: 'episodes', target: 50 },
+  { id: 'episodes-200', emoji: '🌌', of: 'episodes', target: 200 },
+  { id: 'movies-5', emoji: '🎞️', of: 'movies', target: 5 },
+  { id: 'trivia-perfect', emoji: '🎯', of: 'perfect', target: 1 },
+  { id: 'trivia-hard', emoji: '💎', of: 'hard', target: 1 },
+  { id: 'trivia-25', emoji: '🧠', of: 'triviaWins', target: 25 },
+  { id: 'right-100', emoji: '📚', of: 'right', target: 100 },
+  { id: 'right-1000', emoji: '🎓', of: 'right', target: 1000 },
+  { id: 'daily-7', emoji: '📅', of: 'dailies', target: 7 },
+  { id: 'daily-30', emoji: '🗓️', of: 'dailies', target: 30 },
+  { id: 'survival-10', emoji: '❤️‍🔥', of: 'survival', target: 10 },
+  { id: 'survival-25', emoji: '🐉', of: 'survival', target: 25 },
+  { id: 'duel-1', emoji: '⚔️', of: 'duelsWon', target: 1 },
+  { id: 'duel-10', emoji: '🏆', of: 'duelsWon', target: 10 },
+  { id: 'duel-50', emoji: '👑', of: 'duelsWon', target: 50 },
+  { id: 'streak-7', emoji: '🔥', of: 'bestStreak', target: 7 },
+  { id: 'streak-30', emoji: '☄️', of: 'bestStreak', target: 30 },
+];
+const emojiOf = (id: string | null | undefined) => (id?.startsWith('season-') ? SEASON_BADGES[id.split('-')[1] as SeasonName] : BADGES.find((b) => b.id === id)?.emoji) ?? null;
+const worn = (id: string | null | undefined) => (emojiOf(id) ? { id: id!, emoji: emojiOf(id)! } : null);
 
 /** The last things that gave XP, with the title for episodes. */
 async function recent(userId: string) {
@@ -62,27 +86,43 @@ async function recent(userId: string) {
     xp: r.xp,
     at: r.at,
     quest: r.kind === 'QUEST' ? r.ref.split('@')[0]! : null,
+    questTarget: r.kind === 'QUEST' ? targetOf(r.ref.split('@')[0]!) : null,
     anime: r.anime_id && title.has(r.anime_id) ? { id: r.anime_id, title: title.get(r.anime_id)!, episode: r.is_movie ? null : (number.get(r.ref) ?? null) } : null,
     other: (r.other_id && people.get(r.other_id)?.name) || null,
   }));
 }
 
+const CALENDAR_WEEKS = 12;
+/** What was done on each of the last twelve weeks' days (days with nothing are left out). */
+async function activity(userId: string, now: Date) {
+  const from = weekOf(now, CALENDAR_WEEKS - 1);
+  const days = await XpEvent.aggregate<{ day: string; n: number }>([
+    { $match: { user_id: userId, kind: { $in: PLAYED }, at: { $gte: from.start } } },
+    { $group: { _id: '$day', n: { $sum: 1 } } },
+    { $sort: { _id: 1 } },
+    { $project: { _id: 0, day: '$_id', n: 1 } },
+  ]);
+  return { from: from.key, today: dayKey(now), days };
+}
+
+const daysPlayed = (userId: string) => XpEvent.distinct('day', { user_id: userId, kind: { $in: PLAYED } }) as Promise<string[]>;
+
 export async function overview(userId: string) {
   await syncWatching(userId);
   const now = new Date();
-  const [player, weekXp, seasonXp, days, goals, duels, turns, roundsToday, latest, open] = await Promise.all([
+  const [player, weekXp, seasonXp, days, goals, duels, turns, trivia, latest, calendar] = await Promise.all([
     ArenaPlayer.findOne({ user_id: userId }).lean(),
     sumSince(userId, weekOf(now).start),
     sumSince(userId, seasonOf(now).start),
-    XpEvent.distinct('day', { user_id: userId, kind: { $in: PLAYED } }),
+    daysPlayed(userId),
     quests(userId, now),
     duelStats(userId),
     turnsOf(userId),
-    XpEvent.countDocuments({ user_id: userId, kind: 'TRIVIA', day: dayKey(now) }),
+    triviaOf(userId, now),
     recent(userId),
-    buildQuestions(),
+    activity(userId, now),
   ]);
-  const streak = streakOf(days as string[], dayKey(now));
+  const streak = streakOf(days, dayKey(now));
   const { badges: earned, ...totals } = await badges(userId, duels.won, streak.best);
   return {
     xp: player?.xp ?? 0,
@@ -91,13 +131,50 @@ export async function overview(userId: string) {
     streak,
     ...goals,
     badges: earned,
+    badge: worn(player?.badge),
     stats: { ...totals, duels },
-    trivia: { open: !!open, xpRoundsLeft: Math.max(0, DAILY.rounds - roundsToday), resetsAt: dayOf(now).end },
+    trivia,
     duelsWaiting: turns,
     recent: latest,
+    activity: calendar,
     hidden: player?.hidden ?? false,
     rules: { ...XP, daily: DAILY },
   };
+}
+
+/** What anyone in the Arena may see of a player. */
+export async function playerCard(userId: string, viewerId: string) {
+  const [people, player, account] = await Promise.all([peopleOf([userId]), ArenaPlayer.findOne({ user_id: userId }).lean(), User.exists({ _id: userId, account_status: { $in: [...USABLE_STATUSES] } })]);
+  const person = people.get(userId);
+  if (!person || !account) throw notFound('Player');
+  if (player?.hidden && userId !== viewerId) throw new AppError('FORBIDDEN', 'This player keeps their Arena page hidden.', { details: { reason: 'PLAYER_HIDDEN' } });
+  const now = new Date();
+  const [weekXp, days, duels, against] = await Promise.all([sumSince(userId, weekOf(now).start), daysPlayed(userId), duelStats(userId), versus(viewerId, userId)]);
+  const { current, best } = streakOf(days, dayKey(now));
+  const { badges: all, ...totals } = await badges(userId, duels.won, best);
+  return {
+    ...person,
+    me: userId === viewerId,
+    online: isOnline(userId),
+    xp: player?.xp ?? 0,
+    weekXp,
+    streak: { current, best },
+    badge: worn(player?.badge),
+    badges: all.filter((b) => b.earned).map(({ id, emoji }) => ({ id, emoji })),
+    stats: { ...totals, duels },
+    versus: against,
+  };
+}
+
+export async function updatePlayer(userId: string, patch: { hidden?: boolean; badge?: string | null }) {
+  if (patch.badge) {
+    const [duels, days] = await Promise.all([duelStats(userId), daysPlayed(userId)]);
+    const { badges: all } = await badges(userId, duels.won, streakOf(days, dayKey(new Date())).best);
+    if (!all.some((b) => b.id === patch.badge && b.earned)) throw new AppError('CONFLICT', 'You have not earned this badge yet.', { details: { reason: 'BADGE_LOCKED' } });
+  }
+  const player = await ArenaPlayer.findOneAndUpdate({ user_id: userId }, { $set: patch }, { upsert: true, returnDocument: 'after' }).lean();
+  kept.clear();
+  return { hidden: player!.hidden, badge: worn(player!.badge) };
 }
 
 // ── Leaderboards ────────────────────────────────────────────────────────
@@ -169,10 +246,10 @@ export async function leaderboard(userId: string, span: Span, group: 'everyone' 
   const shown = place >= TOP ? [...top, mine!] : top;
   const [people, totals] = await Promise.all([
     peopleOf([...shown, ...champions].map((r) => r.id)),
-    ArenaPlayer.find({ user_id: { $in: shown.map((r) => r.id) } }, { user_id: 1, xp: 1 }).lean(),
+    ArenaPlayer.find({ user_id: { $in: shown.map((r) => r.id) } }, { user_id: 1, xp: 1, badge: 1 }).lean(),
   ]);
-  const total = new Map(totals.map((p) => [p.user_id, p.xp]));
-  const dto = (r: Row, i: number) => ({ rank: i + 1, ...people.get(r.id)!, xp: r.xp, totalXp: total.get(r.id) ?? r.xp, online: isOnline(r.id), me: r.id === userId });
+  const about = new Map(totals.map((p) => [p.user_id, p]));
+  const dto = (r: Row, i: number) => ({ rank: i + 1, ...people.get(r.id)!, xp: r.xp, totalXp: about.get(r.id)?.xp ?? r.xp, badge: worn(about.get(r.id)?.badge)?.emoji ?? null, online: isOnline(r.id), me: r.id === userId });
   return {
     items: top.map(dto).filter((r) => r.id),
     me: mine ? dto(mine, place) : null,
@@ -182,9 +259,42 @@ export async function leaderboard(userId: string, span: Span, group: 'everyone' 
   };
 }
 
-export async function setHidden(userId: string, hidden: boolean) {
-  await ArenaPlayer.updateOne({ user_id: userId }, { $set: { hidden } }, { upsert: true });
-  kept.clear();
+/** Group against group: what the ten best players of each earned. Public groups, and the private ones this person is in. */
+const GROUP_PLAYERS = 10;
+export async function groupBoard(userId: string, span: Exclude<Span, 'all'>, apiBase: string) {
+  const now = new Date();
+  const { start, end } = span === 'week' ? weekOf(now) : seasonOf(now);
+  const [rows, myPlaces] = await Promise.all([shared(span, () => ranking(start, null, null, 5000)), ChatMember.distinct('group_id', { user_id: userId, state: 'ACTIVE' }) as Promise<string[]>]);
+  const xp = new Map(rows.map((r) => [r.id, r.xp]));
+  // Only groups where someone earned something can be on the list.
+  const members = await ChatMember.aggregate<{ _id: string; users: string[] }>([
+    { $match: { user_id: { $in: rows.map((r) => r.id) }, state: 'ACTIVE' } },
+    { $group: { _id: '$group_id', users: { $push: '$user_id' } } },
+  ]);
+  const groups = await ChatGroup.find({ $and: [{ _id: { $in: members.map((m) => m._id) } }, { $or: [{ visibility: 'PUBLIC' }, { _id: { $in: myPlaces } }] }] }).lean();
+  const playersOf = new Map(members.map((m) => [m._id, m.users]));
+  const scored = groups
+    .map((g) => {
+      const best = playersOf.get(g._id)!.map((id) => ({ id, xp: xp.get(id)! })).sort((a, b) => b.xp - a.xp).slice(0, GROUP_PLAYERS);
+      return { g, best, xp: best.reduce((n, p) => n + p.xp, 0) };
+    })
+    .sort((a, b) => b.xp - a.xp || a.g.member_count - b.g.member_count)
+    .slice(0, 50);
+  const people = await peopleOf(scored.flatMap((s) => s.best.slice(0, 3).map((p) => p.id)));
+  return {
+    items: scored.map(({ g, best, xp: total }, i) => ({
+      rank: i + 1,
+      id: g._id,
+      name: g.name,
+      emoji: g.emoji,
+      photo: photoUrl(g.photo_media_id, apiBase),
+      members: g.member_count,
+      xp: total,
+      mine: myPlaces.includes(g._id),
+      best: best.slice(0, 3).flatMap((p) => people.get(p.id)?.name ?? []),
+    })),
+    endsAt: end,
+  };
 }
 
 /** A closed account's running duels end. With `erase` (deleted for good) everything it did here goes too. */

@@ -2,8 +2,7 @@
 // invites). Pictures inside a chat are private files: only its members get them.
 import { AppError } from '../../../common/errors';
 import { MediaAsset } from '../../Media_Services/Models';
-import { deleteFromStorage, readObject, storageProviderById } from '../../Media_Services/Services/storage';
-import { MAX_IMAGE_BYTES, storeImage } from '../../Shop_Services/Services/images';
+import { MAX_IMAGE_BYTES, deleteStoredImage, readStoredImage, storeImage } from '../../Media_Services/Services/smallImages';
 import { ChatGroup, ChatMessage } from '../Models';
 
 export { MAX_IMAGE_BYTES };
@@ -44,20 +43,14 @@ export async function assertOwnImage(userId: string, imageId: string, groupId: s
 
 export async function readImage(imageId: string, groupId: string | null) {
   const folder = groupId ? folderOf(groupId) : PHOTOS;
-  const asset = await MediaAsset.findOne({ _id: imageId, storage_key: { $regex: `^${folder}/` } }).lean();
-  const provider = asset ? await storageProviderById(asset.storage_provider_id) : null;
-  if (!asset || !provider) return null;
-  const bytes = await readObject(provider, asset.storage_key, AbortSignal.timeout(15_000), MAX_IMAGE_BYTES, asset.visibility as 'PUBLIC' | 'RESTRICTED').catch(() => null);
-  return bytes ? { bytes, mime: asset.mime_type } : null;
+  return readStoredImage(await MediaAsset.findOne({ _id: imageId, storage_key: { $regex: `^${folder}/` } }).lean());
 }
 
 export async function deleteImages(ids: (string | null)[]) {
   const assets = await MediaAsset.find({ _id: { $in: ids.filter(Boolean) as string[] }, storage_key: { $regex: '^chat/' } }).lean();
   for (const a of assets) {
     try {
-      const provider = await storageProviderById(a.storage_provider_id);
-      if (provider) await deleteFromStorage(provider, a.storage_key, { visibility: a.visibility as 'PUBLIC' | 'RESTRICTED' });
-      await MediaAsset.deleteOne({ _id: a._id });
+      await deleteStoredImage(a);
     } catch (e) {
       console.error('[community] could not delete picture', a._id, e);
     }

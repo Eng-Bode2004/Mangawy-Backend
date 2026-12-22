@@ -11,7 +11,8 @@ import { connectMongo, disconnectMongo } from '../infrastructure/database/mongo'
 import { MemoryMailer } from '../infrastructure/email/mailer';
 import { ChatGroup, ChatMember, ChatMessage, communityModels } from '../Modules/Community_Services/Models';
 import { initIdentity } from '../Modules/Identity_Services';
-import { MediaAsset } from '../Modules/Media_Services/Models';
+import { ImageBlob, MediaAsset } from '../Modules/Media_Services/Models';
+import { setS3Client } from '../Modules/Media_Services/Services/storage';
 import { createApp } from '../server';
 
 process.env.DISABLE_RATE_LIMIT = '1';
@@ -281,6 +282,52 @@ describe('messages', () => {
     await api('DELETE', `/community/messages/${m.id}`, undefined, owner);
     expect(await get()).toBe(404);
     expect(await MediaAsset.exists({ _id: img })).toBeNull();
+  });
+
+  test('pictures still work when the storage bucket refuses them or loses them', async () => {
+    const files = new Map<string, Uint8Array>();
+    let mode: 'refuse' | 'lose' | 'ok' = 'refuse';
+    const bucket = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      async fetch(req) {
+        const key = new URL(req.url).pathname;
+        if (req.method === 'PUT') {
+          if (mode === 'refuse') return new Response('<Error><Code>AccessDenied</Code></Error>', { status: 403 });
+          files.set(key, new Uint8Array(await req.arrayBuffer()));
+          return new Response('', { headers: { etag: '"x"' } });
+        }
+        if (req.method === 'DELETE') return files.delete(key), new Response(null, { status: 204 });
+        const body = mode === 'ok' ? files.get(key) : undefined;
+        return body ? new Response(body.slice(), { status: 206, headers: { 'content-range': `bytes 0-${body.length - 1}/${body.length}` } }) : new Response('<Error><Code>NoSuchKey</Code></Error>', { status: 404 });
+      },
+    });
+    const before = { ...env.storage };
+    Object.assign(env.storage, { bucket: 'b', region: 'us-east-1', endpoint: `http://127.0.0.1:${bucket.port}`, accessKeyId: 'k', secretAccessKey: 's' });
+    setS3Client(null);
+    const show = async (url: string) => {
+      const r = await fetch(url);
+      return [r.status, r.headers.get('content-type'), Buffer.from(await r.arrayBuffer()).equals(PNG)];
+    };
+    try {
+      const g = await group(owner, { name: 'Pictures' });
+      for (const m of ['refuse', 'lose', 'ok'] as const) {
+        mode = m;
+        const photoId = (await api('POST', '/community/photos', PNG, owner)).body.id;
+        const changed = await api('PATCH', `/community/groups/${g.id}`, { photoId }, owner);
+        expect(changed.status).toBe(200);
+        expect(await show(changed.body.photo)).toEqual([200, 'image/png', true]);
+        expect(await ImageBlob.countDocuments()).toBe(m === 'ok' ? 0 : 1); // The one before is gone.
+      }
+      expect(files.size).toBe(2); // 'lose' kept a copy nobody uses, 'ok' the real one.
+      const photo = (await api('GET', `/community/groups/${g.id}`, undefined, owner)).body.photo;
+      mode = 'lose';
+      expect((await fetch(photo)).status).toBe(503); // It exists: "try again", not "gone".
+    } finally {
+      Object.assign(env.storage, before);
+      setS3Client(null);
+      void bucket.stop(true);
+    }
   });
 
   test('unread counts and read receipts', async () => {

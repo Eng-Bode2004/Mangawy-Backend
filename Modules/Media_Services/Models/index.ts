@@ -1,5 +1,5 @@
 // 5. Media module: file metadata. The bytes live in object storage (or the
-// LOCAL provider's folder), never in the database.
+// LOCAL provider's folder); only small pictures storage refused are in the database.
 import { Schema, model } from 'mongoose';
 import { ref, tableOptions, uuidId } from '../../Identity_Services/Models/shared';
 
@@ -269,4 +269,8 @@ videoUploadSchema.index({ uploaded_by: 1, fingerprint: 1, status: 1 });
 videoUploadSchema.index({ created_at: -1 });
 export const VideoUpload = model<IVideoUpload>('VideoUpload', videoUploadSchema);
 
-export const mediaModels = [StorageProvider, MediaAsset, MediaProcessingJob, VideoUpload];
+/** image_blobs: small pictures kept here only when storage could not take them (see Services/smallImages.ts). `_id` is the media asset's. */
+const imageBlobSchema = new Schema<{ _id: string; bytes: Buffer; created_at: Date }>({ _id: { type: String, required: true }, bytes: { type: Buffer, required: true } }, tableOptions('image_blobs', 'created'));
+export const ImageBlob = model('ImageBlob', imageBlobSchema);
+
+export const mediaModels = [StorageProvider, MediaAsset, ImageBlob, MediaProcessingJob, VideoUpload];
