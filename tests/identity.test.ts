@@ -264,6 +264,11 @@ describe('profile and preferences', () => {
     const prefs = await api('PATCH', '/me/preferences', { theme: 'DARK', readingDirection: 'LTR', notificationPreferences: { marketing: true } }, r.accessToken);
     expect(prefs.body).toMatchObject({ theme: 'DARK', readingDirection: 'LTR' });
     expect(prefs.body.notificationPreferences).toMatchObject({ marketing: true, new_episodes: true });
+    // The website's welcome tours: each is remembered once.
+    expect(prefs.body.toursSeen).toEqual([]);
+    for (const tourSeen of ['fan', 'fan', 'shop']) expect((await api('PATCH', '/me/preferences', { tourSeen }, r.accessToken)).status).toBe(200);
+    expect((await api('GET', '/me', undefined, r.accessToken)).body.preferences).toMatchObject({ toursSeen: ['fan', 'shop'], theme: 'DARK' });
+    expect((await api('PATCH', '/me/preferences', { tourSeen: 'other' }, r.accessToken)).status).toBe(400);
     expect((await api('PATCH', '/me/preferences', { timezone: 'Mars/Olympus' }, r.accessToken)).status).toBe(400);
 
     expect((await api('PATCH', '/me', { username: 'otaku_renamed' }, r.accessToken)).body.user.username).toBe('otaku_renamed');

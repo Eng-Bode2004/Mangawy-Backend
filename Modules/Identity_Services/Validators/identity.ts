@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { LANGUAGES, PROFILE_VISIBILITIES, READING_DIRECTIONS, READING_MODES, SELF_SERVICE_ROLES, THEMES } from '../../../common/constants';
+import { TOURS } from '../Models/UserPreferences';
 
 export const username = z
   .string()
@@ -91,6 +92,7 @@ export const updatePreferencesBody = z
     autoNextChapter: z.boolean(),
     preloadPages: z.number().int().min(0).max(20),
     notificationPreferences: z.record(z.string().regex(/^[a-z_]{2,40}$/), z.boolean()),
+    tourSeen: z.enum(TOURS),
   })
   .partial()
   .refine((v) => Object.keys(v).length > 0, 'Send at least one field to change.');

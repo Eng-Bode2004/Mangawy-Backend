@@ -50,6 +50,7 @@ export const preferencesDto = (p: Doc | null) =>
     autoNextChapter: !!p.auto_next_chapter,
     preloadPages: p.preload_pages as number,
     notificationPreferences: (p.notification_preferences ?? {}) as Record<string, boolean>,
+    toursSeen: (p.tours_seen ?? []) as string[],
     updatedAt: iso(p.updated_at),
   };
 

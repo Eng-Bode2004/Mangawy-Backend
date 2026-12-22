@@ -67,6 +67,7 @@ export interface PreferencesPatch {
   autoNextChapter?: boolean;
   preloadPages?: number;
   notificationPreferences?: Record<string, boolean>;
+  tourSeen?: string;
 }
 
 export async function updatePreferences(userId: string, patch: PreferencesPatch) {
@@ -80,7 +81,7 @@ export async function updatePreferences(userId: string, patch: PreferencesPatch)
   if (patch.preloadPages !== undefined) set.preload_pages = patch.preloadPages;
   // Notification switches merge, so the apps can send just the ones that changed.
   for (const [k, v] of Object.entries(patch.notificationPreferences ?? {})) set[`notification_preferences.${k}`] = v;
-  const prefs = await UserPreferences.findOneAndUpdate({ user_id: userId }, { $set: set }, { returnDocument: 'after', runValidators: true }).lean();
+  const prefs = await UserPreferences.findOneAndUpdate({ user_id: userId }, { $set: set, ...(patch.tourSeen ? { $addToSet: { tours_seen: patch.tourSeen } } : {}) }, { returnDocument: 'after', runValidators: true }).lean();
   if (!prefs) throw notFound('Preferences');
   return preferencesDto(prefs);
 }

@@ -77,7 +77,7 @@ same unique indexes). JSON responses are camelCase. Two MongoDB-specific choices
 | | `PATCH /me` | `{ username }` |
 | | `DELETE /me` | `{ password? }`: soft delete, signs out everywhere |
 | | `PATCH /me/profile` | displayName, avatarMediaId, bio, dateOfBirth, countryCode, profileVisibility, websiteUrl |
-| | `PATCH /me/preferences` | language, timezone, theme, readingMode, readingDirection, autoNextChapter, preloadPages, notificationPreferences (merged) |
+| | `PATCH /me/preferences` | language, timezone, theme, readingMode, readingDirection, autoNextChapter, preloadPages, notificationPreferences (merged), tourSeen (`fan` or `shop`, added to `toursSeen`) |
 | | `GET /me/sessions`, `DELETE /me/sessions`, `DELETE /me/sessions/:id` | devices; sign out all others / one |
 | | `GET /me/security`, `POST /me/security/password` | 2FA state, lockout; change (or first-time set) password |
 | | `POST /me/security/2fa/totp/setup` → `/enable` → `/disable`, `/recovery-codes` | authenticator app + 10 one-time recovery codes |

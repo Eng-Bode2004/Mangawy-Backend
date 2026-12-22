@@ -10,6 +10,9 @@ export const DEFAULT_NOTIFICATIONS = {
   marketing: false,
 };
 
+/** The website's welcome tours: for fans, and for shop owners. */
+export const TOURS = ['fan', 'shop'] as const;
+
 export interface IUserPreferences {
   _id: string;
   user_id: string;
@@ -21,6 +24,8 @@ export interface IUserPreferences {
   auto_next_chapter: boolean;
   preload_pages: number;
   notification_preferences: Record<string, boolean>;
+  /** Tours this person has seen (or skipped), so no device shows them again. */
+  tours_seen: string[];
   created_at: Date;
   updated_at: Date;
 }
@@ -38,6 +43,7 @@ const userPreferencesSchema = new Schema<IUserPreferences>(
     auto_next_chapter: { type: Boolean, required: true, default: true },
     preload_pages: { type: Number, required: true, min: 0, max: 20, default: 3 },
     notification_preferences: { type: Schema.Types.Mixed, required: true, default: () => ({ ...DEFAULT_NOTIFICATIONS }) },
+    tours_seen: { type: [String], enum: TOURS, default: [] },
   },
   tableOptions('user_preferences'),
 );
