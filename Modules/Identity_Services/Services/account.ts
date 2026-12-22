@@ -146,6 +146,8 @@ export async function deleteAccount(userId: string, password?: string) {
   }
   await User.updateOne({ _id: userId }, { $set: { account_status: 'DELETED', deleted_at: new Date() } });
   await revokeAllSessions(userId);
+  const { removeUserChatData } = await import('../../Community_Services/Services/groups');
+  await removeUserChatData(userId, false);
 }
 
 // ── Linked sign-in methods ──────────────────────────────────────────────

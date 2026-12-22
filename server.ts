@@ -4,6 +4,7 @@ import helmet from 'helmet';
 import { env } from './config/env';
 import { AppError } from './common/errors';
 import { errorHandler, notFoundHandler } from './common/http';
+import { communityRouter } from './Modules/Community_Services/Routes';
 import { identityRouter, type IdentityDeps } from './Modules/Identity_Services';
 import { shopRouter } from './Modules/Shop_Services/Routes';
 import { streamingRouter } from './Modules/streaming';
@@ -89,6 +90,7 @@ export function createApp(deps: IdentityDeps, opts: AppOptions = {}) {
 
   app.use(express.json({ limit: '100kb' }));
   app.use('/api/v1', shopRouter({ mailer: deps.mailer }));
+  app.use('/api/v1', communityRouter());
   app.use('/api/v1', streamingRouter());
   app.use('/api/v1', identityRouter(deps));
 

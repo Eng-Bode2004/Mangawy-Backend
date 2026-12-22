@@ -23,14 +23,15 @@ function sniff(b: Uint8Array): { mime: string; ext: string } | null {
 
 export const shopImageUrl = (id: string, apiBase: string) => `${apiBase}/api/v1/media/public/shop/${id}`;
 
-export async function uploadShopImage(ownerId: string, bytes: Uint8Array, apiBase: string) {
+/** Checks an uploaded picture, stores it under `folder` and returns its id. Also used for community pictures. */
+export async function storeImage(ownerId: string, folder: string, bytes: Uint8Array, visibility: 'PUBLIC' | 'RESTRICTED') {
   if (!bytes.length) throw new AppError('VALIDATION_FAILED', 'The picture is empty.', { field: 'images' });
   if (bytes.length > MAX_IMAGE_BYTES) throw new AppError('VALIDATION_FAILED', 'The picture is too big (3 MB at most).', { field: 'images' });
   const type = sniff(bytes);
   if (!type) throw new AppError('VALIDATION_FAILED', 'Use a JPG, PNG or WebP picture.', { field: 'images' });
 
   const id = crypto.randomUUID();
-  const key = `shops/${ownerId}/${id}.${type.ext}`;
+  const key = `${folder}/${id}.${type.ext}`;
   const provider = await storageForNewMedia();
   if (provider.provider_type === 'LOCAL') {
     try {
@@ -40,7 +41,7 @@ export async function uploadShopImage(ownerId: string, bytes: Uint8Array, apiBas
       throw storageError(e);
     }
   } else {
-    await s3Client().write(bucketKey(key, 'PUBLIC'), bytes, { type: type.mime });
+    await s3Client().write(bucketKey(key, visibility), bytes, { type: type.mime });
   }
   await MediaAsset.create({
     _id: id,
@@ -52,9 +53,14 @@ export async function uploadShopImage(ownerId: string, bytes: Uint8Array, apiBas
     file_size_bytes: bytes.length,
     media_type: 'IMAGE',
     processing_status: 'READY',
-    visibility: 'PUBLIC',
+    visibility,
     uploaded_by: ownerId,
   });
+  return id;
+}
+
+export async function uploadShopImage(ownerId: string, bytes: Uint8Array, apiBase: string) {
+  const id = await storeImage(ownerId, `shops/${ownerId}`, bytes, 'PUBLIC');
   void deleteUnusedImages(ownerId).catch((e) => console.error('[shops] could not clean up unused pictures', e));
   return { id, url: shopImageUrl(id, apiBase) };
 }

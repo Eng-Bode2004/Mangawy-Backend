@@ -128,6 +128,10 @@ export async function deleteUserForever(actor: Actor, targetId: string) {
   removed.Shop = shop.shops;
   removed.ShopItem = shop.items;
 
+  // They leave their groups; what they wrote there is erased.
+  const { removeUserChatData } = await import('../../Community_Services/Services/groups');
+  removed.ChatMember = await removeUserChatData(targetId, true);
+
   const own = [AuthIdentity, UserProfile, UserSession, UserSecurity, UserPreferences, EmailCode, AdminLoginChallenge] as mongoose.Model<any>[];
   for (const m of own) removed[m.modelName] = (await m.deleteMany({ user_id: targetId })).deletedCount ?? 0;
   await User.deleteOne({ _id: targetId });

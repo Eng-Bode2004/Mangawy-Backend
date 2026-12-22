@@ -257,3 +257,15 @@ the `mangawy-admin-local-api` launch configuration.
 - Rate limits and caches are in memory: one API instance, or move them to Redis.
 - Object storage (S3/R2) for media needs presigning credentials and is not wired yet:
   public CDN buckets work; private ones return `MISCONFIGURED`.
+
+## Community groups
+
+`Modules/Community_Services`, under `/api/v1/community` (every route needs a sign-in):
+
+- **Public** groups are listed in `/discover` and anyone can join. **Private** groups answer 404 to everyone
+  outside them, pictures included; people get in with the invite code, and an admin of the group can replace it.
+- Messages are numbered per group (`seq`). Someone who joins a private group sees what is sent after they joined;
+  if a private group is made public, its earlier messages stay with the people who were there.
+- `GET /community/events` is the live stream (server-sent events). It is held in memory, so it is right for
+  **one** API server; running several needs a shared bus in `Services/hub.ts`.
+- Closing an account leaves its groups; deleting it for good (admin) also erases what it wrote and sent there.
