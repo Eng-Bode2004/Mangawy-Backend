@@ -12,7 +12,7 @@ import { env } from '../config/env';
 import { AppError } from '../common/errors';
 import { connectMongo, disconnectMongo } from '../infrastructure/database/mongo';
 import { MemoryMailer } from '../infrastructure/email/mailer';
-import { drainJobs, startJobWorker, stopJobWorker } from '../infrastructure/queue/jobs';
+import { BackgroundJob, drainJobs, startJobWorker, stopJobWorker } from '../infrastructure/queue/jobs';
 import { initIdentity, type ExternalIdentity, type OAuthVerifier } from '../Modules/Identity_Services';
 import { initStreaming } from '../Modules/streaming';
 import { VideoUpload } from '../Modules/Media_Services/Models';
@@ -48,6 +48,10 @@ async function addTitle(title: string, episodes: number) {
   for (let n = 1; n <= episodes; n++) ids.push((await api('POST', `/admin/catalog/seasons/${s.body._id}/episodes`, { episode_number: n, is_published: true })).body._id);
   return { animeId, ids };
 }
+/** Lets the wait for MEGA's limit be over now. */
+const waitIsOver = async (uploadId: string) => {
+  expect((await BackgroundJob.updateOne({ 'payload.uploadId': uploadId, type: 'upload.fetch_mega', status: 'QUEUED' }, { run_after: new Date() })).modifiedCount).toBe(1);
+};
 const detail = async (animeId: string) => (await api('GET', `/admin/catalog/anime/${animeId}`)).body.seasons[0].episodes as Json[];
 
 // ── Stand-in MEGA ──────────────────────────────────────────────────────
@@ -184,7 +188,7 @@ describe('Import from MEGA', () => {
     expect((await api('GET', `/admin/import/uploads/${again.body.upload.id}`)).body.status).toBe('DUPLICATE');
   }, 240_000);
 
-  test('MEGA problems are said plainly, and a failed download can be retried', async () => {
+  test('MEGA problems are said plainly, and the import waits for the download limit by itself', async () => {
     const t = await addTitle('Mega Trouble', 1);
     const src = path.join(work, 'ep2.mp4');
     await generateTestSignal(src, { seconds: 2, hue: 140, audioLanguages: ['ja'] });
@@ -203,23 +207,69 @@ describe('Import from MEGA', () => {
     expect((await api('POST', `/admin/import/episodes/${t.ids[0]}/mega`, { url: notVideo })).status).toBe(400);
     expect(await VideoUpload.countDocuments({ 'match.episode_id': t.ids[0] })).toBe(0);
 
-    // Bandwidth limit while downloading: failed, with when to try again.
+    // Bandwidth limit while downloading: it waits, and says until when.
     mode = 'quota';
     const r = await api('POST', `/admin/import/episodes/${t.ids[0]}/mega`, { url: link });
     expect(r.status).toBe(202);
     await drainJobs(60_000);
-    const failed = (await api('GET', `/admin/import/uploads/${r.body.upload.id}`)).body;
-    expect(failed.status).toBe('FAILED');
-    expect(failed.error).toContain('30 minutes');
-    expect((await detail(t.animeId))[0]).toMatchObject({ videoState: 'FAILED', uploadError: failed.error });
+    const id = r.body.upload.id as string;
+    const waiting = (await api('GET', `/admin/import/uploads/${id}`)).body;
+    expect(waiting.status).toBe('UPLOADING');
+    expect(waiting.error).toContain('continues by itself');
+    const minutes = (new Date(waiting.resumeAt).getTime() - Date.now()) / 60_000;
+    expect(minutes).toBeGreaterThan(29);
+    expect(minutes).toBeLessThan(32);
+    expect((await detail(t.animeId))[0]).toMatchObject({ videoState: 'PROCESSING', uploadError: waiting.error, upload: { resumeAt: waiting.resumeAt } });
+    // Waiting is not a failed attempt.
+    expect(await BackgroundJob.findOne({ 'payload.uploadId': id }).lean()).toMatchObject({ status: 'QUEUED', attempts: 0 });
 
-    // Retry downloads it again.
+    // The limit is over: it downloads without anyone pressing anything.
     mode = 'ok';
     const before = downloads;
-    expect((await api('POST', `/admin/import/uploads/${r.body.upload.id}/retry`)).status).toBe(200);
+    await waitIsOver(id);
     await drainJobs(120_000);
     expect(downloads).toBeGreaterThan(before);
-    expect((await api('GET', `/admin/import/uploads/${r.body.upload.id}`)).body).toMatchObject({ status: 'READY', error: null });
+    expect((await api('GET', `/admin/import/uploads/${r.body.upload.id}`)).body).toMatchObject({ status: 'READY', error: null, resumeAt: null });
+  }, 240_000);
+
+  test('an import that never gets past the limit stops, and a cancelled one does not come back', async () => {
+    const t = await addTitle('Mega Limit', 2);
+    const src = path.join(work, 'ep3.mp4');
+    await generateTestSignal(src, { seconds: 2, hue: 220, audioLanguages: ['ja'] });
+    const link = await share('Ep3File3', 'limit.mp4', await readFile(src));
+    mode = 'quota';
+    const start = async (episode: string) => {
+      const r = await api('POST', `/admin/import/episodes/${episode}/mega`, { url: link });
+      expect(r.status).toBe(202);
+      await drainJobs(60_000);
+      return r.body.upload.id as string;
+    };
+    const get = async (id: string) => (await api('GET', `/admin/import/uploads/${id}`)).body;
+    const stuck = await start(t.ids[0]!);
+    for (let n = 0; n < 2; n++) {
+      await waitIsOver(stuck);
+      await drainJobs(60_000);
+      expect((await get(stuck)).status).toBe('UPLOADING');
+    }
+    await waitIsOver(stuck);
+    await drainJobs(60_000);
+    const failed = await get(stuck);
+    expect(failed).toMatchObject({ status: 'FAILED', resumeAt: null });
+    expect(failed.error).toContain('Upload the video from your computer');
+
+    const cancelled = await start(t.ids[1]!);
+    expect((await api('DELETE', `/admin/import/uploads/${cancelled}`)).status).toBe(200);
+    mode = 'ok';
+    const before = downloads;
+    await waitIsOver(cancelled);
+    await drainJobs(60_000);
+    expect(downloads).toBe(before);
+    expect((await get(cancelled)).status).toBe('CANCELLED');
+
+    // Retry by hand still works after it gave up.
+    expect((await api('POST', `/admin/import/uploads/${stuck}/retry`)).status).toBe(200);
+    await drainJobs(120_000);
+    expect((await get(stuck)).status).toBe('READY');
   }, 240_000);
 
   test('only admins can import', async () => {

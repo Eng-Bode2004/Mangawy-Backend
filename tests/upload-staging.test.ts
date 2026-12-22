@@ -14,7 +14,7 @@ import { env } from '../config/env';
 import { AppError } from '../common/errors';
 import { connectMongo, disconnectMongo } from '../infrastructure/database/mongo';
 import { MemoryMailer } from '../infrastructure/email/mailer';
-import { drainJobs, startJobWorker, stopJobWorker } from '../infrastructure/queue/jobs';
+import { BackgroundJob, drainJobs, startJobWorker, stopJobWorker } from '../infrastructure/queue/jobs';
 import { initIdentity, type ExternalIdentity, type OAuthVerifier } from '../Modules/Identity_Services';
 import { initStreaming } from '../Modules/streaming';
 import { setMegaApi } from '../Modules/Media_Services/Services/megaImport';
@@ -294,15 +294,16 @@ describe('videos kept in storage while they are converted', () => {
     expect(r.body.upload.staging).toBe('STORAGE');
     const id = r.body.upload.id as string;
     await drainJobs(60_000);
-    const failed = (await api('GET', `/admin/import/uploads/${id}`)).body;
-    expect(failed.status).toBe('FAILED');
-    expect(failed.error).toContain('10 minutes');
+    const waiting = (await api('GET', `/admin/import/uploads/${id}`)).body;
+    expect(waiting.status).toBe('UPLOADING');
+    expect(waiting.resumeAt).not.toBeNull();
     const kept = inBucket(`media/_incoming/${id}/`).length;
     expect(kept).toBeGreaterThanOrEqual(1);
 
     megaLimitFrom = Infinity;
     megaRanges.length = 0;
-    expect((await api('POST', `/admin/import/uploads/${id}/retry`)).status).toBe(200);
+    // MEGA's limit is over: it continues without anyone pressing anything.
+    await BackgroundJob.updateOne({ 'payload.uploadId': id, status: 'QUEUED' }, { run_after: new Date() });
     await drainJobs(240_000);
     // Only the rest was downloaded again.
     expect(Math.min(...megaRanges)).toBe(kept * CHUNK);

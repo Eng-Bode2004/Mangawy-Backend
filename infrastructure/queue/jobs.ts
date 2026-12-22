@@ -94,6 +94,14 @@ export class NonRetryableJobError extends Error {
   }
 }
 
+/** Nothing is wrong with the job, it only has to wait: it runs again after `delayMs`, and this run does not count as an attempt. */
+export class RetryLaterError extends Error {
+  constructor(message: string, readonly delayMs: number) {
+    super(message);
+    this.name = 'RetryLaterError';
+  }
+}
+
 export interface JobContext<P = Record<string, unknown>> {
   jobId: string;
   payload: P;
@@ -356,6 +364,11 @@ class Worker {
       return;
     }
     const cancelled = reason === 'Job cancelled';
+    if (!cancelled && e instanceof RetryLaterError) {
+      await BackgroundJob.updateOne({ _id: job._id, locked_by: this.id }, { $set: { status: 'QUEUED', error: message, run_after: new Date(Date.now() + e.delayMs), lease_until: null, locked_by: null }, $inc: { attempts: -1 } });
+      log.info('Job waits', { id: job._id, type: job.type, inMs: e.delayMs, reason: message });
+      return;
+    }
     const final = cancelled || e instanceof NonRetryableJobError || job.attempts >= job.max_attempts;
     if (final) {
       await BackgroundJob.updateOne(

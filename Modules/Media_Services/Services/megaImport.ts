@@ -8,7 +8,7 @@ import { stat } from 'node:fs/promises';
 import { pipeline } from 'node:stream/promises';
 import { API, File as MegaFile } from 'megajs';
 import { AppError, notFound } from '../../../common/errors';
-import { NonRetryableJobError, enqueueJob, registerJobHandler, type JobContext } from '../../../infrastructure/queue/jobs';
+import { NonRetryableJobError, RetryLaterError, enqueueJob, registerJobHandler, type JobContext } from '../../../infrastructure/queue/jobs';
 import { logger, metrics } from '../../../infrastructure/observability';
 import { AnimeEpisode } from '../../Anime_Services/Models';
 import { VideoUpload } from '../Models';
@@ -57,12 +57,25 @@ export function parseMegaLink(input: string) {
   return { fileId, key, url: `https://mega.nz/file/${fileId}#${key}` };
 }
 
-/** MEGA's answers, said so an admin knows what to do. `retry` is false when trying again soon cannot help. */
-function explain(e: unknown): { message: string; retry: boolean } {
+const MINUTE = 60_000;
+/** Longest single wait for MEGA's limit; if it is still used up then, the import waits again. */
+const LONGEST_WAIT = 12 * 60 * MINUTE;
+/**
+ * How often an import may meet the limit without getting further before it is given up.
+ * On the server's disk a download starts from the beginning each time, so it gets fewer.
+ */
+const WAITS = { STORAGE: 6, DISK: 3 };
+
+/**
+ * MEGA's answers, said so an admin knows what to do. `retry` is false when trying again soon cannot help;
+ * `waitMs` is set when MEGA's download limit is used up: how long until it resets.
+ */
+function explain(e: unknown): { message: string; retry: boolean; waitMs?: number } {
   const m = String((e as Error)?.message ?? e);
-  const left = /Bandwidth limit reached: (\d+)/.exec(m);
-  if (left) return { message: `MEGA's free download limit for this server is used up. It resets in about ${Math.max(1, Math.round(Number(left[1]) / 60))} minutes; try again then.`, retry: false };
-  if (/EOVERQUOTA|\(-17\)/.test(m)) return { message: "MEGA's download limit for this server is used up. Try again in a few hours.", retry: false };
+  const limit = /Bandwidth limit reached: (\d+)?/.exec(m);
+  if (limit?.[1]) return { message: `MEGA's free download limit for this server is used up. It resets in about ${Math.max(1, Math.round(Number(limit[1]) / 60))} minutes; try again then.`, retry: false, waitMs: Number(limit[1]) * 1000 };
+  // MEGA did not say for how long.
+  if (limit || /EOVERQUOTA|\(-17\)/.test(m)) return { message: "MEGA's download limit for this server is used up. Try again in a few hours.", retry: false, waitMs: 60 * MINUTE };
   if (/ENOENT|\(-9\)/.test(m)) return { message: 'MEGA says this file does not exist. It was deleted, or the link is wrong.', retry: false };
   if (/EBLOCKED|\(-16\)/.test(m)) return { message: 'MEGA has blocked this file, so it cannot be downloaded.', retry: false };
   if (/EKEY|\(-14\)|decrypt|MAC verification/i.test(m)) return { message: 'The file could not be decrypted: the key in the link (after #) does not match. Copy the whole link again.', retry: false };
@@ -124,6 +137,8 @@ async function fetchFromMega(ctx: JobContext<{ uploadId: string }>) {
   if (u.remote_source?.kind !== 'MEGA') throw new NonRetryableJobError('This upload has no MEGA link');
   const file = tempFile(u._id);
   const inStorage = u.staging === 'STORAGE';
+  // The wait for MEGA's limit is over.
+  if (u.resume_at) await VideoUpload.updateOne({ _id: u._id }, { resume_at: null, error: null, last_activity_at: new Date() });
   try {
     // A redeploy empties the server's disk: start the file again.
     if (!inStorage && !(await stat(file).catch(() => null))) await reserveTempFile(u._id, u.size_bytes);
@@ -172,13 +187,35 @@ async function fetchFromMega(ctx: JobContext<{ uploadId: string }>) {
   } catch (e) {
     if (ctx.signal.aborted) throw e;
     // Cancelled in the dashboard while downloading: nothing to report.
-    if ((await VideoUpload.findById(u._id, { status: 1 }).lean())?.status !== 'UPLOADING') return { skipped: 'cancelled' };
-    const { message, retry } = e instanceof NonRetryableJobError ? { message: e.message, retry: false } : explain(e);
+    const now = await VideoUpload.findById(u._id, { status: 1, bytes_received: 1 }).lean();
+    if (now?.status !== 'UPLOADING') return { skipped: 'cancelled' };
+    const { message, retry, waitMs } = e instanceof NonRetryableJobError ? { message: e.message, retry: false } : explain(e);
+    if (waitMs !== undefined) await waitForMega(ctx, u, now.bytes_received, waitMs);
     const final = !retry || ctx.attempt >= 3;
     log.warn('MEGA download failed', { uploadId: u._id, attempt: ctx.attempt, final, error: String((e as Error)?.message ?? e).slice(0, 300) });
     await VideoUpload.updateOne({ _id: u._id, status: 'UPLOADING' }, final ? { status: 'FAILED', error: message } : { error: message });
     throw final ? new NonRetryableJobError(message) : e;
   }
+}
+
+/** MEGA's download limit is used up: the import waits until it resets and then continues. Always throws. */
+async function waitForMega(ctx: JobContext<{ uploadId: string }>, u: { _id: string; staging: 'DISK' | 'STORAGE' }, received: number, waitMs: number): Promise<never> {
+  const before = (ctx.checkpoint ?? { waits: 0, received: 0 }) as { waits: number; received: number };
+  const further = u.staging === 'STORAGE' && received > before.received;
+  const waits = further ? 1 : before.waits + 1;
+  if (waits > WAITS[u.staging]) {
+    const message = `MEGA's free download limit stopped this import ${waits} times without it getting further. Upload the video from your computer instead, or press Retry later.`;
+    log.warn('MEGA import given up at the download limit', { uploadId: u._id, waits });
+    await VideoUpload.updateOne({ _id: u._id, status: 'UPLOADING' }, { status: 'FAILED', error: message });
+    throw new NonRetryableJobError(message);
+  }
+  await ctx.saveCheckpoint({ waits, received });
+  // A minute more than MEGA says, so that the limit is really over.
+  const delay = Math.min(waitMs + MINUTE, LONGEST_WAIT);
+  const message = "MEGA's free download limit for this server is used up. The import continues by itself when it resets.";
+  await VideoUpload.updateOne({ _id: u._id, status: 'UPLOADING' }, { error: message, resume_at: new Date(Date.now() + delay), last_activity_at: new Date() });
+  metrics.inc('mega_imports_waited_total');
+  throw new RetryLaterError(message, delay);
 }
 
 /**

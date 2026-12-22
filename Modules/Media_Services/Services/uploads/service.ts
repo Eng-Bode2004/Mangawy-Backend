@@ -70,6 +70,7 @@ export async function uploadDto(u: IVideoUpload) {
     totalChunks: u.total_chunks,
     receivedChunks: u.received_chunks,
     bytesReceived: u.bytes_received,
+    resumeAt: u.status === 'UPLOADING' ? (u.resume_at ?? null) : null,
     sha256: u.sha256,
     duplicateOf: u.duplicate_of,
     match: {
@@ -912,7 +913,7 @@ export async function episodeVideoStates(animeId: string) {
     readyEpisodeIds(ids),
     VideoUpload.find(
         { 'match.episode_id': { $in: ids }, status: { $nin: ['CANCELLED', 'EXPIRED', 'DUPLICATE'] } },
-        { status: 1, 'match.episode_id': 1, error: 1, created_at: 1, bytes_received: 1, size_bytes: 1, 'remote_source.kind': 1, original_filename: 1 },
+        { status: 1, 'match.episode_id': 1, error: 1, created_at: 1, bytes_received: 1, size_bytes: 1, 'remote_source.kind': 1, original_filename: 1, resume_at: 1 },
     )
         .sort({ created_at: 1 })
         .lean(),
@@ -943,7 +944,7 @@ export async function episodeVideoStates(animeId: string) {
             state,
             uploadId: up?._id ?? null,
             uploadError: up?.error ?? null,
-            upload: up ? { status: up.status, source: up.remote_source?.kind ?? 'BROWSER', fileName: up.original_filename, percent: up.size_bytes ? Math.floor((up.bytes_received / up.size_bytes) * 100) : 0 } : null,
+            upload: up ? { status: up.status, source: up.remote_source?.kind ?? 'BROWSER', fileName: up.original_filename, percent: up.size_bytes ? Math.floor((up.bytes_received / up.size_bytes) * 100) : 0, resumeAt: up.status === 'UPLOADING' ? (up.resume_at ?? null) : null } : null,
           };
         })
         .sort((a, b) => a.seasonNumber - b.seasonNumber || a.number - b.number),

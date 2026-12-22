@@ -193,6 +193,8 @@ export interface IVideoUpload {
   remote_source: { kind: 'MEGA'; url: string } | null;
   /** Where the received file is kept until it is processed: the server's disk, or the storage bucket (in chunks). */
   staging: 'DISK' | 'STORAGE';
+  /** The import waits for MEGA's download limit and continues by itself at this time. */
+  resume_at: Date | null;
   subtitle_languages: string[];
   thumbnail_media_id: string | null;
   uploaded_by: string | null;
@@ -252,6 +254,7 @@ const videoUploadSchema = new Schema<IVideoUpload>(
     streaming_asset_ids: { type: [String], default: [] },
     remote_source: { type: Schema.Types.Mixed, default: null },
     staging: { type: String, enum: ['DISK', 'STORAGE'], default: 'DISK' },
+    resume_at: { type: Date, default: null },
     subtitle_languages: { type: [String], default: [] },
     thumbnail_media_id: { type: String, default: null },
     uploaded_by: ref('User', false),
