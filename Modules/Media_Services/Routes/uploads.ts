@@ -188,7 +188,7 @@ export function adminImportRouter() {
       const { startMp4Import } = await import('../Services/mp4Import');
       const out = await startMp4Import(req.params.id as string, req.body.url, who(req), { replaceExisting: req.body.replaceExisting });
       // Only the site: a link may carry a secret that opens the file.
-      await audit(req, { action: 'uploads.mp4_import', targetType: 'anime_episode', targetId: req.params.id as string, details: { uploadId: out.upload.id, site: out.host, file: out.upload.fileName, sizeBytes: out.upload.sizeBytes, resumed: out.resumed } });
+      await audit(req, { action: 'uploads.mp4_import', targetType: 'anime_episode', targetId: req.params.id as string, details: { uploadId: out.upload.id, site: out.host, file: out.upload.fileName, sizeBytes: out.upload.sizeBytes, resumed: out.resumed, replaced: out.replaced } });
       res.status(202).json({ upload: out.upload, resumed: out.resumed });
     },
   );

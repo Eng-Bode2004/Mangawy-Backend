@@ -221,7 +221,8 @@ Mangawy builds the catalogue itself and you supply the video files.
     *From MEGA* (`POST /admin/import/episodes/:id/mega {url}`) or *Upload MP4*
     (`POST /admin/import/episodes/:id/mp4 {url}`, a direct link to an MP4/M4V/MOV file).
     Both then go through the steps below. An interrupted MP4 download continues where it
-    stopped if the site supports byte ranges. The link itself is never returned or logged.
+    stopped if the site supports byte ranges. Sending another MP4 link while one is still
+    downloading replaces it. The link itself is never returned or logged.
   - **Matching.**
     - Each file is matched to a title, season and episode from its name and folders,
       e.g. `[Group] Title - 05 [1080p].mkv`, `Title S02E05.mkv`,

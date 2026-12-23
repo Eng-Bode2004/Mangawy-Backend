@@ -6,11 +6,11 @@
 // the site supports it.
 import { stat } from 'node:fs/promises';
 import { AppError, notFound } from '../../../common/errors';
-import { NonRetryableJobError, enqueueJob, registerJobHandler, type JobContext } from '../../../infrastructure/queue/jobs';
+import { BackgroundJob, NonRetryableJobError, RetryLaterError, enqueueJob, registerJobHandler, type JobContext } from '../../../infrastructure/queue/jobs';
 import { logger, metrics } from '../../../infrastructure/observability';
 import { AnimeEpisode } from '../../Anime_Services/Models';
 import { VideoUpload } from '../Models';
-import { completeUpload, createUpload, reserveTempFile, tempFile, writeChunk } from './uploads/service';
+import { cancelUpload, completeUpload, createUpload, reserveTempFile, tempFile, writeChunk } from './uploads/service';
 
 const log = logger('mp4-import');
 export const MP4_FETCH_JOB = 'upload.fetch_mp4';
@@ -138,7 +138,11 @@ function explain(e: unknown): { message: string; retry: boolean } {
   return { message: `The site could not be reached or the connection was lost (${m.slice(0, 150)}).`, retry: true };
 }
 
-/** Checks the link (is it an MP4, how big), registers the upload and starts the download. */
+/**
+ * Checks the link (is it an MP4, how big), registers the upload and starts the
+ * download. An import of this episode that is still downloading from another MP4
+ * link is stopped: the admin changed the link. A wrong new link changes nothing.
+ */
 export async function startMp4Import(episodeId: string, input: string, adminId: string, opts: { replaceExisting?: boolean } = {}) {
   if (!(await AnimeEpisode.exists({ _id: episodeId }))) throw notFound('Episode');
   const url = parseMp4Link(input);
@@ -156,12 +160,16 @@ export async function startMp4Import(episodeId: string, input: string, adminId: 
   // The same file with a fresh link (many links expire): go on with the new one.
   if (out.resumed) await VideoUpload.updateOne({ _id: out.upload.id }, { remote_source: remoteSource, error: null });
   await queueMp4Fetch(out.upload.id);
+  const replaced = await VideoUpload.find({ 'match.episode_id': episodeId, 'remote_source.kind': 'MP4', status: 'UPLOADING', _id: { $ne: out.upload.id } }, { _id: 1 }).lean();
+  for (const old of replaced) await cancelUpload(old._id);
   metrics.inc('mp4_imports_started_total');
-  return { ...out, host: url.host };
+  return { ...out, host: url.host, replaced: replaced.length };
 }
 
 export async function queueMp4Fetch(uploadId: string) {
-  const { job } = await enqueueJob(MP4_FETCH_JOB, { uploadId }, { dedupeKey: `${MP4_FETCH_JOB}:${uploadId}`, priority: 4, maxAttempts: ATTEMPTS });
+  const { job, created } = await enqueueJob(MP4_FETCH_JOB, { uploadId }, { dedupeKey: `${MP4_FETCH_JOB}:${uploadId}`, priority: 4, maxAttempts: ATTEMPTS });
+  // Waiting for its next try: go on now, with the link just given.
+  if (!created) await BackgroundJob.updateOne({ _id: job._id, status: 'QUEUED' }, { run_after: new Date() });
   await VideoUpload.updateOne({ _id: uploadId }, { job_id: job._id });
 }
 
@@ -236,8 +244,10 @@ async function fetchMp4(ctx: JobContext<{ uploadId: string }>) {
   } catch (e) {
     if (ctx.signal.aborted) throw e;
     // Cancelled in the dashboard while downloading: nothing to report.
-    const now = await VideoUpload.findById(u._id, { status: 1 }).lean();
+    const now = await VideoUpload.findById(u._id, { status: 1, remote_source: 1 }).lean();
     if (now?.status !== 'UPLOADING') return { skipped: 'cancelled' };
+    // A fresh link for the same file was given meanwhile: go on with that one.
+    if (now.remote_source && now.remote_source.url !== source.url) throw new RetryLaterError('The link was changed', 1000);
     const { message, retry } = explain(e);
     const final = !retry || ctx.attempt >= ATTEMPTS;
     log.warn('MP4 download failed', { uploadId: u._id, attempt: ctx.attempt, final, error: message });

@@ -222,6 +222,30 @@ describe('Upload MP4', () => {
     expect((await api('POST', `/admin/import/episodes/${t.ids[0]}/mp4`, { url: link('12SD.mp4') }, '')).status).toBe(401);
   }, 60_000);
 
+  test('the link can be changed while it downloads; a wrong new one changes nothing', async () => {
+    const t = await addTitle('Changed Link');
+    videos.set('/Video/11950/wrong.mp4', Buffer.concat([Buffer.from('\0\0\0\x20ftypisom'), Buffer.alloc(CHUNK * 4)]));
+    await video('right.mp4', 320);
+    await stopJobWorker();
+    const first = (await start(t.ids[0]!, link('wrong.mp4'))).body.upload.id as string;
+    expect((await start(t.ids[0]!, link('nothing.mp4'))).status).toBe(400);
+    expect((await get(first)).status).toBe('UPLOADING');
+    const second = (await start(t.ids[0]!, link('right.mp4'))).body.upload.id as string;
+    expect(second).not.toBe(first);
+    expect((await get(first)).status).toBe('CANCELLED');
+    expect((await detail(t.animeId))[0]).toMatchObject({ uploadId: second, upload: { fileName: 'right.mp4' } });
+
+    // A fresh link to the same file goes on with the same upload, at once even if it waits for its next try.
+    await BackgroundJob.updateOne({ 'payload.uploadId': second }, { run_after: new Date(Date.now() + 3_600_000) });
+    const again = await start(t.ids[0]!, link('right.mp4', '?token=fresh'));
+    expect(again.body).toMatchObject({ resumed: true, upload: { id: second } });
+    expect((await VideoUpload.findById(second).lean())!.remote_source!.url).toContain('token=fresh');
+    startJobWorker({ concurrency: 1 });
+    await drainJobs(60_000);
+    expect(await get(second)).toMatchObject({ status: 'READY', error: null });
+    expect((await get(first)).status).toBe('CANCELLED');
+  }, 120_000);
+
   test('a link that stops working fails, Retry works, and a cancelled import stays cancelled', async () => {
     const t = await addTitle('Expiring', 2);
     await video('expire.mp4', 260);
