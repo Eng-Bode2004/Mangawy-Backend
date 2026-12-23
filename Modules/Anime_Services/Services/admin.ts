@@ -205,6 +205,7 @@ export async function listAdminAnime(q: AdminAnimeQuery, apiBase = '') {
       seasonYear: r.season_year,
       studios: r.studios ?? [],
       averageScore: r.average_score,
+      popularity: r.popularity_score,
       coverUrl: covers[i] ?? null,
       isPublished: r.is_published,
       episodes: c.get(r._id)?.total ?? 0,

@@ -14,6 +14,8 @@ import { ANIME_FORMATS, ANIME_STATUSES, SEASONS, SOURCE_MATERIALS } from '../Mod
 import * as adminCatalog from '../Services/admin';
 import { animeDetails, listEpisodes, listGenres, listSeasons, searchAnime, TITLE_KIND_PARAMS, titleKindParam } from '../Services/catalog';
 import * as discovery from '../Services/discover';
+import { adminHome, homePage, MAX_BANNER, MAX_PLACED, saveHome } from '../Services/home';
+import { HOME_SECTIONS } from '../Models/home';
 import { addEpisodeEmbed, addEpisodeLink, removeEpisodeLink } from '../../Content_Access_Services/Services/links';
 
 const uuid = z.uuid();
@@ -47,6 +49,8 @@ export function catalogRouter() {
       async (req, res) => res.json(await searchAnime(res.locals.query, apiBaseOf(req))),
   );
   r.get('/genres', async (_req, res) => res.json({ items: await listGenres() }));
+  // The Home page as admins arranged it (parts in order, with their titles).
+  r.get('/home', validate({ query: z.object({ lang }) }), async (req, res) => res.json(await homePage(res.locals.query.lang, apiBaseOf(req))));
 
   // Advanced discovery: every filter narrows the same list.
   const csv = z
@@ -165,6 +169,27 @@ export function adminCatalogRouter() {
       async (req, res) => res.json(await adminCatalog.listAdminAnime(res.locals.query, apiBaseOf(req))),
   );
   r.get('/anime/:id', validate({ params: idParams }), async (req, res) => res.json(await adminCatalog.adminAnime(req.params.id as string, apiBaseOf(req))));
+
+  // How the Home page and the Series and Movies lists are arranged.
+  r.get('/home', async (req, res) => res.json(await adminHome('en', apiBaseOf(req))));
+  r.put(
+      '/home',
+      validate({
+        body: z.object({
+          version: z.number().int().min(0),
+          sections: z
+              .array(z.object({ key: z.enum(HOME_SECTIONS), visible: z.boolean(), ids: z.array(uuid).max(MAX_PLACED).default([]) }))
+              .min(1)
+              .refine((l) => new Set(l.map((s) => s.key)).size === l.length, { message: 'Each part can appear once.' })
+              .refine((l) => (l.find((s) => s.key === 'spotlight')?.ids.length ?? 0) <= MAX_BANNER, { message: `The banner takes up to ${MAX_BANNER} titles.` }),
+        }),
+      }),
+      async (req, res) => {
+        const saved = await saveHome(req.body, who(req));
+        await audit(req, { action: 'catalog.home_update', targetType: 'home_layout', targetId: 'home', details: { order: saved.map((s) => s.key), hidden: saved.filter((s) => !s.visible).map((s) => s.key), placed: Object.fromEntries(saved.filter((s) => s.anime_ids.length).map((s) => [s.key, s.anime_ids.length])) } });
+        res.json(await adminHome('en', apiBaseOf(req)));
+      },
+  );
 
   // Video links: a pasted URL for an episode or movie. Any host is accepted;
   // no rights confirmation is required. The URL is stored and published at once.

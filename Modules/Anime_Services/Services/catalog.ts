@@ -5,6 +5,7 @@ import { publicMediaUrl } from '../../Media_Services/Services/storage';
 import { ContentProvider, StreamingAsset } from '../../Content_Access_Services/Models';
 import { arabicTitleOf } from './arabicTitles';
 import { Anime, AnimeEpisode, AnimeEpisodeTranslation, AnimeGenre, AnimeSeason, AnimeTranslation, Genre, type IAnime } from '../Models';
+import { HOME_LAYOUT_ID, HomeLayout } from '../Models/home';
 
 /** How the website and app list titles: films, shows (TV, OVA, ONA, specials) and music videos. */
 export type TitleKind = 'movie' | 'series' | 'music';
@@ -33,7 +34,7 @@ export interface CatalogQuery {
 }
 
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const SORTS: Record<CatalogQuery['sort'], Record<string, 1 | -1>> = {
+export const SORTS: Record<CatalogQuery['sort'], Record<string, 1 | -1>> = {
   popular: { popularity_score: -1, _id: 1 },
   score: { average_score: -1, popularity_score: -1, _id: 1 },
   newest: { season_year: -1, start_date: -1, _id: 1 },
@@ -104,6 +105,13 @@ export async function cards(rows: IAnime[], lang: string, apiBase: string) {
   );
 }
 
+/** Titles an admin placed at the top of the Series or Movies list. */
+async function placedFirst(q: CatalogQuery): Promise<string[]> {
+  if (q.sort !== 'popular' || q.q || (q.kind !== 'series' && q.kind !== 'movie')) return [];
+  const saved = await HomeLayout.findById(HOME_LAYOUT_ID, { sections: 1 }).lean();
+  return saved?.sections.find((s) => s.key === (q.kind === 'movie' ? 'movies' : 'series'))?.anime_ids ?? [];
+}
+
 export async function searchAnime(q: CatalogQuery, apiBase: string) {
   const filter: Record<string, unknown> = { is_published: true, ...(q.kind ? kindFilter(q.kind) : {}) };
   if (q.available) filter._id = { $in: await animeIdsWithVideo() };
@@ -130,10 +138,24 @@ export async function searchAnime(q: CatalogQuery, apiBase: string) {
     and.push({ _id: { $in: ids } });
   }
   if (and.length) filter.$and = and;
-  const [total, rows] = await Promise.all([
+  // The placed titles that match come first, in their order; the usual order goes on without them.
+  const placed = await placedFirst(q);
+  const matching = placed.length ? await Anime.find({ $and: [filter, { _id: { $in: placed } }] }).lean() : [];
+  const lead = placed.map((id) => matching.find((a) => a._id === id)).filter((a) => !!a);
+  const from = (q.page - 1) * q.limit;
+  const top = lead.slice(from, from + q.limit);
+  const left = q.limit - top.length;
+  const [total, rest] = await Promise.all([
     Anime.countDocuments(filter),
-    Anime.find(filter).sort(SORTS[q.sort]).skip((q.page - 1) * q.limit).limit(q.limit).lean(),
+    left
+      ? Anime.find(lead.length ? { $and: [filter, { _id: { $nin: lead.map((a) => a._id) } }] } : filter)
+          .sort(SORTS[q.sort])
+          .skip(Math.max(0, from - lead.length))
+          .limit(left)
+          .lean()
+      : [],
   ]);
+  const rows = [...top, ...rest];
   return { items: await cards(rows, q.lang, apiBase), page: q.page, limit: q.limit, total, pages: Math.ceil(total / q.limit) };
 }
 
