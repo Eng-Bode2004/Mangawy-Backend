@@ -15,6 +15,7 @@ import { adminStreamingRouter, mediaRouter, streamRouter } from './Content_Acces
 import { integrationModels } from './Integrations_Services/Models';
 import { mediaModels } from './Media_Services/Models';
 import { registerMegaImportJob } from './Media_Services/Services/megaImport';
+import { registerMp4ImportJob } from './Media_Services/Services/mp4Import';
 import { localStorageProvider, prepareMediaRoot } from './Media_Services/Services/storage';
 import { progressModels } from './Progress_Services/Models';
 import { progressRouter } from './Progress_Services/Routes';
@@ -52,6 +53,7 @@ export async function initStreaming(): Promise<string[]> {
   registerCatalogJobs();
   registerUploadJobs();
   registerMegaImportJob();
+  registerMp4ImportJob();
 
   const models = [...animeModels, ...mediaModels, ...contentAccessModels, ...progressModels, ...subscriptionModels, ...integrationModels, ...shopModels, ...communityModels, ...arenaModels, BackgroundJob] as unknown as { modelName: string; syncIndexes(): Promise<unknown> }[];
   const results = await Promise.allSettled(models.map((m) => m.syncIndexes()));

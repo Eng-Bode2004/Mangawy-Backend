@@ -217,6 +217,11 @@ Mangawy builds the catalogue itself and you supply the video files.
 - **Uploads** (dashboard → *Import & Upload*, or `/admin/import/uploads`):
   - **Sending the files.** Drop files or whole folders. Files go up in resumable
     chunks, each checked with SHA-256. Dropping the same file again resumes it.
+  - **From a link.** On the *Anime* page the server can fetch an episode's file itself:
+    *From MEGA* (`POST /admin/import/episodes/:id/mega {url}`) or *Upload MP4*
+    (`POST /admin/import/episodes/:id/mp4 {url}`, a direct link to an MP4/M4V/MOV file).
+    Both then go through the steps below. An interrupted MP4 download continues where it
+    stopped if the site supports byte ranges. The link itself is never returned or logged.
   - **Matching.**
     - Each file is matched to a title, season and episode from its name and folders,
       e.g. `[Group] Title - 05 [1080p].mkv`, `Title S02E05.mkv`,

@@ -189,8 +189,8 @@ export interface IVideoUpload {
   attempts: number;
   job_id: string | null;
   streaming_asset_ids: string[];
-  /** Set when the server fetched the file itself (Import from MEGA). Holds the link's key: never returned by the API. */
-  remote_source: { kind: 'MEGA'; url: string } | null;
+  /** Set when the server fetched the file itself (Import from MEGA, or Upload MP4). The link can open the file: never returned by the API. */
+  remote_source: { kind: 'MEGA'; url: string } | { kind: 'MP4'; url: string; /** Tells whether the file changed between two attempts. */ etag: string | null } | null;
   /** Where the received file is kept until it is processed: the server's disk, or the storage bucket (in chunks). */
   staging: 'DISK' | 'STORAGE';
   /** The import waits for MEGA's download limit and continues by itself at this time. */

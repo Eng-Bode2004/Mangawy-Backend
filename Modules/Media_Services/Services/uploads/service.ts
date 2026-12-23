@@ -132,8 +132,8 @@ export interface CreateUploadInput {
   episodeId?: string;
   /** With episodeId: replace a video the episode already has. */
   replaceExisting?: boolean;
-  /** The server fetches the file itself (Import from MEGA) instead of receiving chunks. */
-  remoteSource?: { kind: 'MEGA'; url: string };
+  /** The server fetches the file itself (Import from MEGA, Upload MP4) instead of receiving chunks. */
+  remoteSource?: NonNullable<IVideoUpload['remote_source']>;
 }
 
 /** Reserves the file at full size so chunks can land anywhere. */
@@ -381,10 +381,10 @@ export async function retryUpload(id: string) {
   const inspected = u.stages_done.includes('inspect');
   const downloaded = u.bytes_received >= u.size_bytes && (u.staging === 'STORAGE' || !!(await stat(tempFile(id)).catch(() => null)));
   if (u.remote_source && !inspected && !downloaded) {
-    // Import from MEGA: download it again.
+    // From a link: download it again.
     await VideoUpload.updateOne({ _id: id }, { status: 'UPLOADING', error: null, last_activity_at: new Date() });
-    const { queueMegaFetch } = await import('../megaImport');
-    await queueMegaFetch(id);
+    if (u.remote_source.kind === 'MP4') await (await import('../mp4Import')).queueMp4Fetch(id);
+    else await (await import('../megaImport')).queueMegaFetch(id);
   } else if (!inspected) {
     await VideoUpload.updateOne({ _id: id }, { status: 'UPLOADED', error: null });
     const { job } = await enqueueJob('upload.inspect', { uploadId: id }, { dedupeKey: `upload.inspect:${id}`, priority: 5 });

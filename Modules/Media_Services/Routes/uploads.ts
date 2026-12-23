@@ -178,6 +178,20 @@ export function adminImportRouter() {
       res.status(202).json({ upload: out.upload, resumed: out.resumed });
     },
   );
+  // Upload MP4: the server downloads the file behind a direct link and processes it like an upload.
+  r.post(
+    '/episodes/:id/mp4',
+    authorize('streaming:manage'),
+    rateLimit({ name: 'mp4-import', windowMs: 60_000, max: 30 }),
+    validate({ params: idParams, body: z.object({ url: z.string().trim().min(8).max(4000), replaceExisting: z.boolean().optional() }) }),
+    async (req, res) => {
+      const { startMp4Import } = await import('../Services/mp4Import');
+      const out = await startMp4Import(req.params.id as string, req.body.url, who(req), { replaceExisting: req.body.replaceExisting });
+      // Only the site: a link may carry a secret that opens the file.
+      await audit(req, { action: 'uploads.mp4_import', targetType: 'anime_episode', targetId: req.params.id as string, details: { uploadId: out.upload.id, site: out.host, file: out.upload.fileName, sizeBytes: out.upload.sizeBytes, resumed: out.resumed } });
+      res.status(202).json({ upload: out.upload, resumed: out.resumed });
+    },
+  );
   r.post('/uploads/:id/retry', validate({ params: idParams }), async (req, res) => {
     const out = await uploads.retryUpload(req.params.id as string);
     await audit(req, { action: 'uploads.retry', targetType: 'video_upload', targetId: out.id });
