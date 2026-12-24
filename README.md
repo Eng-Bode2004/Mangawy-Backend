@@ -297,4 +297,16 @@ the `mangawy-admin-local-api` launch configuration.
 - `GET /arena/leaderboard` lists real accounts only; banned people and those who chose to hide are left out.
   `GET /arena/groups` ranks Community groups by their ten best members; private groups show only to their members.
 
-Amounts and daily limits: `XP` and `DAILY` in `Services/xp.ts`. Manga gives no XP: chapters are not on the server yet.
+Amounts and daily limits: `XP` and `DAILY` in `Services/xp.ts`. Manga gives no XP yet.
+
+## Manga
+
+Admins add each manga by hand in the Admin Dashboard (cover, details, number of chapters) and upload one PDF per
+chapter. The admin's browser cuts the PDF into page pictures and sends them one by one, so the server does no PDF
+work and an interrupted upload goes on where it stopped. Pages are stored with the other media (Thalmet Storage when it
+is set up). A chapter shows to readers once all its pages have arrived.
+
+- Anyone: `GET /manga` (search, genre, sort, pages), `/manga/genres`, `/manga/:id`.
+- Signed in: `GET /manga/reading` (history), `/manga/:id/reading`, `/manga/chapters/:id` (its pages and where the
+  reader stopped), `PUT /manga/chapters/:id/reading` with `{ page }`; the last page finishes the chapter.
+- Admins: `/admin/manga…`, see `Modules/Manga_Services/Routes/index.ts`.

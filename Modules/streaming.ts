@@ -23,6 +23,7 @@ import { communityModels } from './Community_Services/Models';
 import { arenaModels } from './Arena_Services/Models';
 import { arenaRouter } from './Arena_Services/Routes';
 import { backfillArena } from './Arena_Services/Services/xp';
+import { mangaModels } from './Manga_Services/Models';
 import { shopModels } from './Shop_Services/Models';
 import { subscriptionModels } from './Subscription_Services';
 
@@ -55,7 +56,7 @@ export async function initStreaming(): Promise<string[]> {
   registerMegaImportJob();
   registerMp4ImportJob();
 
-  const models = [...animeModels, ...mediaModels, ...contentAccessModels, ...progressModels, ...subscriptionModels, ...integrationModels, ...shopModels, ...communityModels, ...arenaModels, BackgroundJob] as unknown as { modelName: string; syncIndexes(): Promise<unknown> }[];
+  const models = [...animeModels, ...mediaModels, ...contentAccessModels, ...progressModels, ...subscriptionModels, ...integrationModels, ...shopModels, ...communityModels, ...arenaModels, ...mangaModels, BackgroundJob] as unknown as { modelName: string; syncIndexes(): Promise<unknown> }[];
   const results = await Promise.allSettled(models.map((m) => m.syncIndexes()));
   results.forEach((r, i) => r.status === 'rejected' && warn(`indexes of ${models[i]!.modelName}`, r.reason));
   await attempt('audit indexes', syncAuditIndexes);

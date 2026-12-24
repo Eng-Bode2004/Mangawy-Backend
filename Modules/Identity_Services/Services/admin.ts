@@ -81,6 +81,7 @@ export async function setStatus(actor: Actor, targetId: string, status: 'ACTIVE'
 const USER_DATA: { model: string; field: string; action: 'delete' | 'detach' }[] = [
   { model: 'WatchingProgress', field: 'user_id', action: 'delete' },
   { model: 'WatchingHistory', field: 'user_id', action: 'delete' },
+  { model: 'MangaReading', field: 'user_id', action: 'delete' },
   { model: 'StreamingSession', field: 'user_id', action: 'delete' },
   { model: 'ContentAccessGrant', field: 'user_id', action: 'delete' },
   { model: 'MediaAsset', field: 'uploaded_by', action: 'detach' },
@@ -89,7 +90,7 @@ const USER_DATA: { model: string; field: string; action: 'delete' | 'detach' }[]
 
 /**
  * Deletes an account for good: the user, sign-in methods, profile, settings,
- * sessions, codes, watch progress and history, access grants, their shop and
+ * sessions, codes, watch and reading history, access grants, their shop and
  * its products, and their profile picture. The email is free to sign up again. The admin audit log
  * keeps its record of what admins did.
  */
