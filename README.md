@@ -310,3 +310,15 @@ is set up). A chapter shows to readers once all its pages have arrived.
 - Signed in: `GET /manga/reading` (history), `/manga/:id/reading`, `/manga/chapters/:id` (its pages and where the
   reader stopped), `PUT /manga/chapters/:id/reading` with `{ page }`; the last page finishes the chapter.
 - Admins: `/admin/manga…`, see `Modules/Manga_Services/Routes/index.ts`.
+
+## App updates
+
+Admins (`app:release`) upload the Android app's APK in the dashboard's **App updates** page and publish it as optional or
+forced. `Modules/App_Services` keeps the file in 2 MB parts with the other media and reads the version, build number and
+signing certificate from the APK itself. A file phones could not install (another app, a debug or unsigned build, an
+APK for some phones only, a build number that is not higher, another signing key) is refused and deleted.
+
+- App: `GET /app/update?build=<installed build>&sdk=<Android API level>` → `{ update: null }` or `{ update: { version, build,
+  forced, sizeBytes, notes, notesAr, url } }`. It is forced when any update the phone has not installed yet is forced.
+- Anyone: `GET /app/download` always gives the newest APK. Downloads take `Range`, so a phone can go on where it stopped.
+- Admins: `/admin/app-releases…`, see `Modules/App_Services/Routes/index.ts`.

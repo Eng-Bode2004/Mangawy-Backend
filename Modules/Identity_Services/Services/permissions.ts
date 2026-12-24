@@ -17,6 +17,7 @@ export const PERMISSIONS = {
   'catalog:manage': 'Create and publish anime, seasons and episodes; import metadata',
   'streaming:manage': 'Register content providers, streaming assets and subtitles',
   'licenses:manage': 'Verify distribution agreements, manage licenses and access rules',
+  'app:release': 'Put out updates of the mobile app',
 } as const;
 
 export type PermissionName = keyof typeof PERMISSIONS;
