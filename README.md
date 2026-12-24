@@ -256,7 +256,7 @@ the `mangawy-admin-local-api` launch configuration.
   big enough for the packaged video plus the uploads in progress (`MEDIA_ROOT/_uploads`).
 - A proxy in front of the API that allows request bodies of `UPLOAD_CHUNK_BYTES` (8 MB by
   default) on `/api/v1/admin/import/uploads/*`.
-- `PUBLIC_API_URL` = the public API origin; the website's origin in `CORS_ORIGINS`.
+- `PUBLIC_API_URL` = the public API origin; other websites' origins in `CORS_ORIGINS` (the deployed Mangawy website and admin are always allowed).
 - A CDN/proxy that sets the viewer's country in `GEO_COUNTRY_HEADER`, and no way to
   reach the API around it (otherwise the header can be forged).
 - One env var per licensed-origin signing secret.

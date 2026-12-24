@@ -26,6 +26,18 @@ function trustProxyOf(raw: string | undefined): number | boolean | string {
   return v;
 }
 
+/** Mangawy's own deployed website and admin: always let in, so a typing slip in CORS_ORIGINS cannot lock everyone out. */
+const OWN_SITES = ['https://mangawy.cloud.thalmet.com', 'https://mangawy-admin-mangawy.cloud.thalmet.com'];
+
+/**
+ * The web addresses whose pages may call the API: CORS_ORIGINS, forgiving how it was typed in a
+ * dashboard (quotes, spaces or lines between addresses, a "/" or a path at the end), and our own sites.
+ */
+export function corsOriginsOf(raw: string | undefined, appUrl?: string): string[] {
+  const typed = `${raw ?? ''} ${appUrl ?? ''}`.match(/https?:\/\/[^\s,;"'/]+/gi) ?? [];
+  return [...new Set([...typed.map((o) => o.toLowerCase()), ...OWN_SITES])];
+}
+
 export const SITE_ENVIRONMENTS = ['development', 'staging', 'production'] as const;
 export type SiteEnvironment = (typeof SITE_ENVIRONMENTS)[number];
 
@@ -70,7 +82,7 @@ export const env = {
       production: originOf('SITE_ORIGIN_PRODUCTION', process.env.SITE_ORIGIN_PRODUCTION ?? (isProd ? process.env.APP_URL : undefined)),
     } satisfies Record<SiteEnvironment, string | null>,
   },
-  corsOrigins: list(process.env.CORS_ORIGINS ?? 'http://localhost:5181,http://localhost:4173,http://localhost:5190'),
+  corsOrigins: corsOriginsOf(process.env.CORS_ORIGINS ?? 'http://localhost:5181,http://localhost:4173,http://localhost:5190', process.env.APP_URL),
   /** Trust X-Forwarded-For from this many proxies (for client IPs in sessions). */
   trustProxy: trustProxyOf(process.env.TRUST_PROXY),
   /** Recovery switch: true turns the admin IP allow-list off (if you locked yourself out). */
