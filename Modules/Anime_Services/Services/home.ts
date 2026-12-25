@@ -55,6 +55,8 @@ async function titlesOf(s: IHomeSection & { key: TitleSectionKey }): Promise<IAn
 
 const homeCache = new TtlCache<{ sections: { key: HomeSectionKey; items?: Card[] }[] }>(50);
 
+export const clearHomeCache = () => homeCache.clear();
+
 /** The visible parts in order; the ones that list titles come with them. */
 export async function homePage(lang: string, apiBase: string) {
   return homeCache.wrap(`${lang}|${apiBase}`, 30_000, async () => {

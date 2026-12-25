@@ -70,6 +70,7 @@ const watchingHistorySchema = new Schema<IWatchingHistory>(
 );
 watchingHistorySchema.index({ user_id: 1, episode_id: 1, started_at: -1 });
 watchingHistorySchema.index({ user_id: 1, anime_id: 1, started_at: -1 });
+watchingHistorySchema.index({ anime_id: 1, started_at: -1 });
 export const WatchingHistory = model<IWatchingHistory>('WatchingHistory', watchingHistorySchema);
 
 export const progressModels = [WatchingProgress, WatchingHistory];

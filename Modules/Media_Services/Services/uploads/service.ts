@@ -671,8 +671,12 @@ async function makePlayable(episodeId: string) {
   }
   const hasRule = await ContentAccessRule.exists({ is_active: true, $or: [{ content_type: 'ANIME', content_id: episode.anime_id }, { content_type: 'EPISODE', content_id: episode._id }] });
   if (!hasRule) await ContentAccessRule.create({ content_type: 'ANIME', content_id: episode.anime_id, access_type: env.uploads.defaultAccess, is_active: true });
-  await AnimeEpisode.updateOne({ _id: episode._id }, { is_published: true });
-  await Anime.updateOne({ _id: episode.anime_id, is_published: false }, { is_published: true });
+  // A creator's episode waits for its review and premiere; anything else opens now.
+  const { syncTitle } = await import('../../../Creator_Services/Services/publishing');
+  if (!(await syncTitle(episode.anime_id))) {
+    await AnimeEpisode.updateOne({ _id: episode._id }, { is_published: true });
+    await Anime.updateOne({ _id: episode.anime_id, is_published: false }, { is_published: true });
+  }
   const { clearStreamingCaches, invalidateCatalogCache } = await import('../../../Content_Access_Services/Services/engine');
   clearStreamingCaches();
   invalidateCatalogCache();
@@ -741,7 +745,9 @@ async function processUpload(ctx: JobContext<{ uploadId: string }>) {
           },
           { upsert: true, returnDocument: 'after' },
         ).orFail();
-        await AnimeEpisode.updateOne({ _id: episode._id }, { thumbnail_media_id: asset._id });
+        // A picture the creator chose stays.
+        const chosen = await MediaAsset.exists({ _id: episode.thumbnail_media_id, storage_key: { $regex: '^creators/' } });
+        if (!chosen) await AnimeEpisode.updateOne({ _id: episode._id }, { thumbnail_media_id: asset._id });
         await mark(stage, { thumbnail_media_id: asset._id });
       }
 

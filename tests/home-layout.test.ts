@@ -76,7 +76,7 @@ afterAll(async () => {
 
 describe('arranging the Home page', () => {
   test('before anything is arranged: the usual parts and the usual order', async () => {
-    expect((await home()).map((s) => s.key)).toEqual(['spotlight', 'ready', 'series', 'discover', 'movies', 'top', 'genres', 'manga', 'shops']);
+    expect((await home()).map((s) => s.key)).toEqual(['spotlight', 'ready', 'creators', 'series', 'discover', 'movies', 'top', 'genres', 'manga', 'shops']);
     expect(await row('series')).toEqual(S(1, 14));
     expect(await row('movies')).toEqual(['m1', 'm2', 'm3', 'm4', 'm5']);
     expect((await row('top'))[0]).toBe('s20');
@@ -109,7 +109,7 @@ describe('arranging the Home page', () => {
   test('parts move and hide; the banner stays first and shows only what was chosen', async () => {
     await save([{ key: 'movies' }, { key: 'series', visible: false, titles: ['s9'] }, { key: 'spotlight', titles: ['m2', 's7'] }, { key: 'top', titles: ['s1'] }]);
     const now = await home();
-    expect(now.map((s) => s.key)).toEqual(['spotlight', 'movies', 'top', 'ready', 'discover', 'genres', 'manga', 'shops']);
+    expect(now.map((s) => s.key)).toEqual(['spotlight', 'movies', 'top', 'ready', 'creators', 'discover', 'genres', 'manga', 'shops']);
     expect(await row('spotlight')).toEqual(['m2', 's7']);
     expect((await row('top')).slice(0, 2)).toEqual(['s1', 's20']);
     // Hidden on Home, but the Series list still follows it.

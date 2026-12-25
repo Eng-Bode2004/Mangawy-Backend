@@ -21,7 +21,7 @@ export interface IdentityDeps {
 /** Either signed in, or a second step (2FA code) is needed. */
 export type SignInResult = { tokens: TokenPair; userId: string; isNewUser?: boolean } | { twoFactorRequired: true; challengeToken: string };
 
-export type AccountType = 'USER' | 'MERCHANT';
+export type AccountType = 'USER' | 'MERCHANT' | 'CREATOR';
 
 // ── Creating accounts ───────────────────────────────────────────────────
 
@@ -83,7 +83,7 @@ export async function createAccount(input: {
     await UserSecurity.create({ user_id: user._id, last_password_changed_at: input.identity.passwordHash ? now : null });
     await UserPreferences.create({ user_id: user._id, ...(input.language ? { language: input.language } : {}) });
     await assignRole(user._id, 'USER');
-    if (input.accountType === 'MERCHANT') await assignRole(user._id, 'MERCHANT');
+    if (input.accountType !== 'USER') await assignRole(user._id, input.accountType);
   } catch (e) {
     await purgeUser(user._id);
     conflictFrom(e);

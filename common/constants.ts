@@ -19,8 +19,8 @@ export const THEMES = ['LIGHT', 'DARK', 'SYSTEM'] as const;
 export const READING_MODES = ['VERTICAL', 'PAGED', 'CONTINUOUS'] as const;
 export const READING_DIRECTIONS = ['RTL', 'LTR'] as const;
 
-/** Built-in roles. MERCHANT owns shops (website merchant console). */
-export const SYSTEM_ROLES = ['USER', 'MERCHANT', 'MODERATOR', 'ADMIN'] as const;
+/** Built-in roles. MERCHANT owns shops (website merchant console), CREATOR publishes their own anime (studio). */
+export const SYSTEM_ROLES = ['USER', 'MERCHANT', 'CREATOR', 'MODERATOR', 'ADMIN'] as const;
 export type SystemRole = (typeof SYSTEM_ROLES)[number];
 /** Roles a person may pick when signing up. */
-export const SELF_SERVICE_ROLES = ['USER', 'MERCHANT'] as const;
+export const SELF_SERVICE_ROLES = ['USER', 'MERCHANT', 'CREATOR'] as const;

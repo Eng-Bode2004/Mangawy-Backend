@@ -13,6 +13,8 @@ export const PERMISSIONS = {
   'roles:assign': 'Give roles to accounts and take them away',
   'shops:create': 'Open a shop (merchant console)',
   'shops:review': 'Approve or reject shops',
+  'studio:use': 'Run a creator studio: make titles and upload their own videos',
+  'creators:review': 'Approve creators and what they publish',
   'content:moderate': 'Hide community posts and comments',
   'catalog:manage': 'Create and publish anime, seasons and episodes; import metadata',
   'streaming:manage': 'Register content providers, streaming assets and subtitles',
@@ -25,9 +27,10 @@ export type PermissionName = keyof typeof PERMISSIONS;
 export const ROLE_GRANTS: Record<SystemRole, { description: string; permissions: PermissionName[] }> = {
   USER: { description: 'Every account: read, watch, compete and shop', permissions: [] },
   MERCHANT: { description: 'Shop owner: runs a shop after Mangawy verifies it', permissions: ['shops:create'] },
+  CREATOR: { description: 'Content creator: publishes their own anime after Mangawy approves the studio', permissions: ['studio:use'] },
   MODERATOR: {
-    description: 'Keeps the community safe and reviews shops',
-    permissions: ['admin:access', 'users:read', 'users:update_status', 'sessions:revoke_any', 'shops:review', 'content:moderate'],
+    description: 'Keeps the community safe and reviews shops and creators',
+    permissions: ['admin:access', 'users:read', 'users:update_status', 'sessions:revoke_any', 'shops:review', 'creators:review', 'content:moderate'],
   },
   ADMIN: { description: 'Full access', permissions: Object.keys(PERMISSIONS) as PermissionName[] },
 };

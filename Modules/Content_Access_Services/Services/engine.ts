@@ -135,14 +135,19 @@ export interface EpisodeContext {
   anime: IAnime;
 }
 
-export async function episodeContext(episodeId: string): Promise<EpisodeContext> {
+/** `userId`: a creator, or whoever reviews them, may open the creator's episodes before they are public. */
+export async function episodeContext(episodeId: string, userId?: string): Promise<EpisodeContext> {
   const ctx = (await metaCache.wrap(`ep:${episodeId}`, META_TTL, async () => {
     const episode = await AnimeEpisode.findById(episodeId).lean();
     if (!episode) return null;
     const [season, anime] = await Promise.all([AnimeSeason.findById(episode.anime_season_id).lean(), Anime.findById(episode.anime_id).lean()]);
     return season && anime ? { episode, season, anime } : null;
   })) as EpisodeContext | null;
-  if (!ctx || !ctx.episode.is_published || !ctx.anime.is_published) throw notFound('Episode');
+  if (!ctx) throw notFound('Episode');
+  if (!ctx.episode.is_published || !ctx.anime.is_published) {
+    const { mayPreview } = await import('../../Creator_Services/Services/publishing');
+    if (!userId || !(await mayPreview(userId, ctx.anime._id))) throw notFound('Episode');
+  }
   return ctx;
 }
 
@@ -241,7 +246,7 @@ async function markAssetFailure(assetId: string, se: StreamError) {
 /** All sources for an episode, with the viewer's access decision. No URLs. */
 export async function listSources(input: { userId: string; episodeId: string; country: string | null; signal?: AbortSignal; now?: Date }): Promise<SourcesResult> {
   const now = input.now ?? new Date();
-  const ctx = await episodeContext(input.episodeId);
+  const ctx = await episodeContext(input.episodeId, input.userId);
   const access = await evaluateAccess(input.userId, ctx.episode._id, ctx.anime._id, now);
   const assets = await StreamingAsset.find({ episode_id: ctx.episode._id, is_active: true }).lean();
   const [providers, media] = await Promise.all([

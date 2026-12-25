@@ -129,6 +129,12 @@ export async function deleteUserForever(actor: Actor, targetId: string) {
   removed.Shop = shop.shops;
   removed.ShopItem = shop.items;
 
+  // Their creator studio with its titles and videos, their follows, likes and comments.
+  const { removeUserCreatorData } = await import('../../Creator_Services/Services/profile');
+  const studio = await removeUserCreatorData(targetId);
+  removed.Creator = studio.creators;
+  removed.CreatorTitle = studio.titles;
+
   // They leave their groups; what they wrote there is erased.
   const { removeUserChatData } = await import('../../Community_Services/Services/groups');
   removed.ChatMember = await removeUserChatData(targetId, true);

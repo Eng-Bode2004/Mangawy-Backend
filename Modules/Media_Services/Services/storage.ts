@@ -202,12 +202,16 @@ export async function readObject(p: IStorageProvider, key: string, signal: Abort
   return (await safeFetch(url, { allowedHosts: storageHosts(p), signal, maxBytes })).body;
 }
 
+/** Creators' pictures are read through the API, wherever they are stored. */
+export const creatorPictureUrl = (id: string, apiBase: string) => `${apiBase}/api/v1/media/public/creator/${id}`;
+
 /** URL for a PUBLIC image (covers, thumbnails), or null. */
 export async function publicMediaUrl(mediaId: string | null | undefined, apiBase: string): Promise<string | null> {
   if (!mediaId) return null;
   const { MediaAsset } = await import('../Models');
   const asset = await MediaAsset.findById(mediaId, { storage_provider_id: 1, storage_key: 1, visibility: 1 }).lean();
   if (!asset || asset.visibility !== 'PUBLIC') return null;
+  if (asset.storage_key.startsWith('creators/')) return creatorPictureUrl(mediaId, apiBase);
   const p = await storageProviderById(asset.storage_provider_id);
   if (!p) return null;
   if (p.provider_type === 'LOCAL') return `${apiBase}/api/v1/media/public/${asset.storage_key.split('/').map(encodeURIComponent).join('/')}`;

@@ -2,7 +2,7 @@ import { Schema, model } from 'mongoose';
 import { tableOptions } from '../../Identity_Services/Models/shared';
 
 /** The parts of the Home page, in their usual order. The banner always comes first. */
-export const HOME_SECTIONS = ['spotlight', 'ready', 'series', 'discover', 'movies', 'top', 'genres', 'manga', 'shops'] as const;
+export const HOME_SECTIONS = ['spotlight', 'ready', 'creators', 'series', 'discover', 'movies', 'top', 'genres', 'manga', 'shops'] as const;
 export type HomeSectionKey = (typeof HOME_SECTIONS)[number];
 /** The parts that list titles, so their titles can be arranged. */
 export const TITLE_SECTIONS = ['spotlight', 'ready', 'series', 'movies', 'top'] as const;

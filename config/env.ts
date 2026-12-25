@@ -208,6 +208,13 @@ export const env = {
     defaultAccess: (process.env.UPLOAD_DEFAULT_ACCESS ?? 'FREE').toUpperCase() as 'FREE' | 'PREMIUM',
   },
 
+  creators: {
+    /** Storage for one creator's videos, unless an admin gives them another allowance. */
+    quotaBytes: Number(process.env.CREATOR_QUOTA_GB || 5) * 1024 ** 3,
+    /** Largest video a creator can upload. */
+    maxFileBytes: Number(process.env.CREATOR_MAX_FILE_GB || 2) * 1024 ** 3,
+  },
+
   googleClientIds: list(process.env.GOOGLE_CLIENT_IDS),
   appleClientIds: list(process.env.APPLE_CLIENT_IDS),
 } as const;

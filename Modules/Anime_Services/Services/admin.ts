@@ -13,7 +13,7 @@ export interface AnimeInput extends Partial<Omit<IAnime, '_id' | 'created_at' | 
   translations?: { languageCode: string; title: string; synopsis?: string | null }[];
 }
 
-async function setGenres(animeId: string, names: string[]) {
+export async function setGenres(animeId: string, names: string[]) {
   const ids: string[] = [];
   for (const name of names) {
     const g = await Genre.findOneAndUpdate({ name }, { $setOnInsert: { name, slug: slugify(name) || name } }, { upsert: true, returnDocument: 'after' }).orFail();
@@ -240,7 +240,7 @@ export type EpisodeInput = Partial<Omit<IAnimeEpisode, '_id' | 'anime_id' | 'ani
   translations?: { languageCode: string; title?: string | null; synopsis?: string | null }[];
 };
 
-function checkMarkers(e: Partial<IAnimeEpisode>) {
+export function checkMarkers(e: Partial<IAnimeEpisode>) {
   const pairs: [number | null | undefined, number | null | undefined, string][] = [
     [e.intro_start_seconds, e.intro_end_seconds, 'intro'],
     [e.outro_start_seconds, e.outro_end_seconds, 'outro'],

@@ -1,7 +1,7 @@
 // Branded emails in Arabic (Egyptian, right-to-left) and English. Other app
 // languages fall back to English until they're translated.
 
-export type EmailTemplate = 'VERIFY_EMAIL' | 'PASSWORD_RESET' | 'PASSWORD_CHANGED' | 'ADMIN_LOGIN' | 'SHOP_APPROVED' | 'SHOP_REJECTED' | 'SHOP_SUSPENDED' | 'SHOP_ORDER' | 'TEST';
+export type EmailTemplate = 'VERIFY_EMAIL' | 'PASSWORD_RESET' | 'PASSWORD_CHANGED' | 'ADMIN_LOGIN' | 'SHOP_APPROVED' | 'SHOP_REJECTED' | 'SHOP_SUSPENDED' | 'SHOP_ORDER' | 'CREATOR_APPROVED' | 'CREATOR_REJECTED' | 'CREATOR_SUSPENDED' | 'TITLE_APPROVED' | 'TITLE_REJECTED' | 'TITLE_REMOVED' | 'TEST';
 
 interface Copy {
   subject: string;
@@ -67,6 +67,42 @@ const COPY: Record<'ar' | 'en', Record<EmailTemplate, (minutes: number, subject:
       intro: `A customer ordered from ${shop} on Mangawy:`,
       outro: 'Open your shop page on the website to see the address and confirm the order. The customer pays in cash on delivery.',
     }),
+    CREATOR_APPROVED: (_m, studio) => ({
+      subject: `${studio} is on Mangawy`,
+      title: 'Your studio is approved',
+      intro: `Welcome aboard! Mangawy approved ${studio}. You can now upload your episodes and films from your studio on the website.`,
+      outro: 'We’ll email you as soon as your first title is reviewed.',
+    }),
+    CREATOR_REJECTED: (_m, studio) => ({
+      subject: `${studio} needs changes`,
+      title: 'Your studio needs changes',
+      intro: `We couldn’t approve ${studio} yet. The reason:`,
+      outro: 'Fix the profile in your studio and send it again.',
+    }),
+    CREATOR_SUSPENDED: (_m, studio) => ({
+      subject: `${studio} was suspended`,
+      title: 'Your studio is suspended',
+      intro: `Mangawy suspended ${studio}, so its titles are hidden for now. The reason:`,
+      outro: 'Reply to this email if you think this is a mistake.',
+    }),
+    TITLE_APPROVED: (_m, name) => ({
+      subject: `${name} is approved`,
+      title: 'Your title is approved',
+      intro: `Mangawy approved ${name}. Viewers can watch it on the website and in the app, and episodes with a premiere date open at that time.`,
+      outro: 'Follow its views, watch time and comments in your studio.',
+    }),
+    TITLE_REJECTED: (_m, name) => ({
+      subject: `${name} needs changes`,
+      title: 'Your title needs changes',
+      intro: `We couldn’t publish ${name} yet. The reason:`,
+      outro: 'Fix it in your studio and send it for review again.',
+    }),
+    TITLE_REMOVED: (_m, name) => ({
+      subject: `${name} was removed`,
+      title: 'Your title was removed',
+      intro: `Mangawy took ${name} off the website and the app. The reason:`,
+      outro: 'Reply to this email if you think this is a mistake.',
+    }),
     TEST: () => ({
       subject: 'Mangawy email works',
       title: 'It works!',
@@ -127,6 +163,42 @@ const COPY: Record<'ar' | 'en', Record<EmailTemplate, (minutes: number, subject:
       title: 'عندك طلب جديد',
       intro: `فيه زبون طلب من ${shop} على مانجاوي:`,
       outro: 'افتح صفحة محلك على الموقع عشان تشوف العنوان وتأكّد الطلب. الزبون بيدفع كاش عند الاستلام.',
+    }),
+    CREATOR_APPROVED: (_m, studio) => ({
+      subject: `${studio} بقى على مانجاوي`,
+      title: 'الاستوديو بتاعك اتقبل',
+      intro: `أهلاً بيك معانا! مانجاوي قبل ${studio}. تقدر دلوقتي ترفع حلقاتك وأفلامك من الاستوديو بتاعك على الموقع.`,
+      outro: 'هنبعتلك إيميل أول ما نراجع أول عمل ليك.',
+    }),
+    CREATOR_REJECTED: (_m, studio) => ({
+      subject: `${studio} محتاج تعديل`,
+      title: 'الاستوديو بتاعك محتاج تعديل',
+      intro: `لسه ما قدرناش نقبل ${studio}. السبب:`,
+      outro: 'عدّل البيانات من الاستوديو بتاعك وابعتها تاني.',
+    }),
+    CREATOR_SUSPENDED: (_m, studio) => ({
+      subject: `${studio} اتوقف مؤقتاً`,
+      title: 'الاستوديو بتاعك متوقف',
+      intro: `مانجاوي وقّف ${studio}، فأعماله مش ظاهرة دلوقتي. السبب:`,
+      outro: 'لو شايف إن ده غلط، رد على الإيميل ده.',
+    }),
+    TITLE_APPROVED: (_m, name) => ({
+      subject: `${name} اتقبل`,
+      title: 'العمل بتاعك اتقبل',
+      intro: `مانجاوي قبل ${name}. الناس تقدر تتفرج عليه على الموقع وفي التطبيق، والحلقات اللي ليها ميعاد عرض هتفتح في ميعادها.`,
+      outro: 'تابع المشاهدات ووقت الفرجة والتعليقات من الاستوديو بتاعك.',
+    }),
+    TITLE_REJECTED: (_m, name) => ({
+      subject: `${name} محتاج تعديل`,
+      title: 'العمل بتاعك محتاج تعديل',
+      intro: `لسه ما قدرناش ننشر ${name}. السبب:`,
+      outro: 'عدّله من الاستوديو بتاعك وابعته للمراجعة تاني.',
+    }),
+    TITLE_REMOVED: (_m, name) => ({
+      subject: `${name} اتشال`,
+      title: 'العمل بتاعك اتشال',
+      intro: `مانجاوي شال ${name} من الموقع والتطبيق. السبب:`,
+      outro: 'لو شايف إن ده غلط، رد على الإيميل ده.',
     }),
     TEST: () => ({
       subject: 'إيميل مانجاوي شغال',

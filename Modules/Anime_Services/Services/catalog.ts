@@ -3,6 +3,7 @@ import { notFound } from '../../../common/errors';
 import { TtlCache } from '../../../common/resilience';
 import { publicMediaUrl } from '../../Media_Services/Services/storage';
 import { ContentProvider, StreamingAsset } from '../../Content_Access_Services/Models';
+import { Creator, CreatorTitle } from '../../Creator_Services/Models';
 import { arabicTitleOf } from './arabicTitles';
 import { Anime, AnimeEpisode, AnimeEpisodeTranslation, AnimeGenre, AnimeSeason, AnimeTranslation, Genre, type IAnime } from '../Models';
 import { HOME_LAYOUT_ID, HomeLayout } from '../Models/home';
@@ -71,13 +72,26 @@ export async function animeIdsWithVideo(): Promise<string[]> {
   });
 }
 
+async function creatorsOf(animeIds: string[]) {
+  const titles = await CreatorTitle.find({ anime_id: { $in: animeIds } }, { anime_id: 1, creator_id: 1 }).lean();
+  if (!titles.length) return new Map<string, { handle: string; name: string; verified: boolean }>();
+  const people = new Map((await Creator.find({ _id: { $in: titles.map((t) => t.creator_id) } }, { handle: 1, name: 1, verified: 1 }).lean()).map((c) => [c._id, c]));
+  return new Map(
+    titles.flatMap((t) => {
+      const c = people.get(t.creator_id);
+      return c ? [[t.anime_id, { handle: c.handle, name: c.name, verified: c.verified }] as const] : [];
+    }),
+  );
+}
+
 export async function cards(rows: IAnime[], lang: string, apiBase: string) {
   const ids = rows.map((r) => r._id);
-  const [translations, links, genres, playable] = await Promise.all([
+  const [translations, links, genres, playable, creators] = await Promise.all([
     AnimeTranslation.find({ anime_id: { $in: ids }, language_code: lang }).lean(),
     AnimeGenre.find({ anime_id: { $in: ids } }).lean(),
     genresById(),
     playableEpisodeCounts(ids),
+    creatorsOf(ids),
   ]);
   const tr = new Map(translations.map((t) => [t.anime_id, t]));
   return Promise.all(
@@ -96,6 +110,8 @@ export async function cards(rows: IAnime[], lang: string, apiBase: string) {
       popularity: a.popularity_score,
       ageRating: a.age_rating,
       coverUrl: await publicMediaUrl(a.cover_media_id, apiBase),
+      /** Who made it, for titles published by a creator on Mangawy. */
+      creator: creators.get(a._id) ?? null,
       genres: links
         .filter((l) => l.anime_id === a._id)
         .map((l) => genres.get(l.genre_id as string))

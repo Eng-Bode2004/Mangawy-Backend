@@ -11,7 +11,7 @@ export interface EmailMessage {
   text: string;
   html?: string;
   /** Machine-readable kind, handy for tests and logs. */
-  kind: 'VERIFY_EMAIL' | 'PASSWORD_RESET' | 'PASSWORD_CHANGED' | 'SECURITY_ALERT' | 'ADMIN_LOGIN' | 'SHOP_APPROVED' | 'SHOP_REJECTED' | 'SHOP_SUSPENDED' | 'SHOP_ORDER' | 'TEST';
+  kind: 'VERIFY_EMAIL' | 'PASSWORD_RESET' | 'PASSWORD_CHANGED' | 'SECURITY_ALERT' | 'ADMIN_LOGIN' | 'SHOP_APPROVED' | 'SHOP_REJECTED' | 'SHOP_SUSPENDED' | 'SHOP_ORDER' | 'CREATOR_APPROVED' | 'CREATOR_REJECTED' | 'CREATOR_SUSPENDED' | 'TITLE_APPROVED' | 'TITLE_REJECTED' | 'TITLE_REMOVED' | 'TEST';
   /** Link the email asks the person to open. */
   link?: string;
   /** One-time code in the email, if any. */

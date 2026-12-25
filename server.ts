@@ -7,6 +7,7 @@ import { errorHandler, notFoundHandler } from './common/http';
 import { communityRouter } from './Modules/Community_Services/Routes';
 import { identityRouter, type IdentityDeps } from './Modules/Identity_Services';
 import { appRouter } from './Modules/App_Services/Routes';
+import { creatorRouter } from './Modules/Creator_Services/Routes';
 import { mangaRouter } from './Modules/Manga_Services/Routes';
 import { shopRouter } from './Modules/Shop_Services/Routes';
 import { streamingRouter } from './Modules/streaming';
@@ -95,6 +96,7 @@ export function createApp(deps: IdentityDeps, opts: AppOptions = {}) {
   app.use('/api/v1', communityRouter());
   app.use('/api/v1', mangaRouter());
   app.use('/api/v1', appRouter());
+  app.use('/api/v1', creatorRouter({ mailer: deps.mailer }));
   app.use('/api/v1', streamingRouter());
   app.use('/api/v1', identityRouter(deps));
 

@@ -25,6 +25,8 @@ import { arenaRouter } from './Arena_Services/Routes';
 import { backfillArena } from './Arena_Services/Services/xp';
 import { appModels } from './App_Services/Models';
 import { mangaModels } from './Manga_Services/Models';
+import { creatorModels } from './Creator_Services/Models';
+import { startCreatorClock } from './Creator_Services/Services/publishing';
 import { shopModels } from './Shop_Services/Models';
 import { subscriptionModels } from './Subscription_Services';
 
@@ -57,7 +59,7 @@ export async function initStreaming(): Promise<string[]> {
   registerMegaImportJob();
   registerMp4ImportJob();
 
-  const models = [...animeModels, ...mediaModels, ...contentAccessModels, ...progressModels, ...subscriptionModels, ...integrationModels, ...shopModels, ...communityModels, ...arenaModels, ...mangaModels, ...appModels, BackgroundJob] as unknown as { modelName: string; syncIndexes(): Promise<unknown> }[];
+  const models = [...animeModels, ...mediaModels, ...contentAccessModels, ...progressModels, ...subscriptionModels, ...integrationModels, ...shopModels, ...communityModels, ...arenaModels, ...mangaModels, ...appModels, ...creatorModels, BackgroundJob] as unknown as { modelName: string; syncIndexes(): Promise<unknown> }[];
   const results = await Promise.allSettled(models.map((m) => m.syncIndexes()));
   results.forEach((r, i) => r.status === 'rejected' && warn(`indexes of ${models[i]!.modelName}`, r.reason));
   await attempt('audit indexes', syncAuditIndexes);
@@ -81,6 +83,7 @@ export function startBackgroundJobs(opts: { schedule?: boolean } = {}) {
   if (started || !env.jobs.workerEnabled) return;
   started = true;
   startJobWorker({ concurrency: env.jobs.concurrency });
+  startCreatorClock();
   if (opts.schedule ?? env.jobs.scheduleEnabled) {
     scheduleCatalogJobs();
     scheduleUploadJobs();
